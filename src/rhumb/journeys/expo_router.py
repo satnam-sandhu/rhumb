@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from rhumb.framework import FrameworkDetection
+from rhumb.framework import FrameworkDetection, iter_files
 from rhumb.journeys.parse_js import (
     JsParseResult,
     extract_imports,
@@ -63,7 +63,7 @@ ROUTER_METHODS = {
     "replace": "navigate",
     "navigate": "navigate",
 }
-SKIP_DIRS = frozenset({"node_modules", "dist", "build", ".expo", ".git"})
+EXTRA_SKIP = frozenset({".expo"})
 
 # Expo typed routes: `| \`/about\`` or `| "/about"` inside StaticRoutes / Href unions.
 _TYPED_STATIC_RE = re.compile(r"""\|\s*[`'"](/[^`'"{}$]*)[`'"]""")
@@ -186,10 +186,8 @@ def extract_filesystem_routes(
 
     seen_urls: dict[str, str] = {}
 
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix not in SOURCE_EXTENSIONS:
-            continue
-        if any(part in SKIP_DIRS for part in path.parts):
+    for path in iter_files(root, extra_skip=EXTRA_SKIP):
+        if path.suffix not in SOURCE_EXTENSIONS:
             continue
         rel = path.relative_to(root)
         if any(_is_private_segment(p) for p in rel.parts[:-1]):
@@ -555,10 +553,8 @@ def resolve_path_expression(
 
 def iter_nav_candidate_files(project_dir: Path) -> list[Path]:
     files: list[Path] = []
-    for path in sorted(project_dir.rglob("*")):
-        if not path.is_file() or path.suffix not in SOURCE_EXTENSIONS:
-            continue
-        if any(part in SKIP_DIRS for part in path.parts):
+    for path in iter_files(project_dir, extra_skip=EXTRA_SKIP):
+        if path.suffix not in SOURCE_EXTENSIONS:
             continue
         try:
             text = path.read_text(encoding="utf-8")

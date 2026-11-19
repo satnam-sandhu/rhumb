@@ -29,7 +29,7 @@ JSON envelope (CLI / ``extract_end_routes``)::
 from __future__ import annotations
 
 from collections import defaultdict
-from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
 from rhumb.journeys.types import (
@@ -43,6 +43,141 @@ from rhumb.journeys.types import (
 # JSON-ready: end route → list of step lists that terminate there
 EndRouteMap = dict[str, list[list[str]]]
 
+# A transition key: (from route, to route).
+Transition = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class GraphIndex:
+    """Per-graph lookup tables, built once and reused across entries.
+
+    ``all_entries`` enumeration runs one DFS per entry over the same graph.
+    Building the edge index once keeps that loop in the enumeration layer
+    instead of re-walking every ``NavEdge`` per entry.
+    """
+
+    route_paths: frozenset[str]
+    """Routes usable as an enumeration start (wildcards excluded)."""
+
+    known: frozenset[str]
+    """Every declared route path, wildcards included (used to reject dead edges)."""
+
+    explicit_edges: Mapping[Transition, tuple[NavEdge, ...]]
+    """Edges with a concrete ``from_path``, keyed by transition."""
+
+    shared_edges: tuple[NavEdge, ...]
+    """Edges with ``from_path is None`` (shared chrome); attributed to the start."""
+
+
+@dataclass(frozen=True)
+class Enumeration:
+    """Result of one path enumeration, including what the caps cut off."""
+
+    paths: tuple[JourneyPath, ...]
+    clipped: bool = False
+    """True only when the path cap stopped an exploration that had somewhere left to go."""
+
+    depth_limited: bool = False
+    """True when ``max_depth`` stopped an exploration that had an unvisited successor."""
+
+
+def build_graph_index(graph: JourneyGraph) -> GraphIndex:
+    """Index a graph's routes/edges for repeated adjacency lookups.
+
+    Shared chrome (``from_path is None``) is attributed to whichever route the
+    enumeration starts from; that is the existing product behaviour and it is
+    decided per start, not per graph.
+    """
+    known = frozenset(route.url_path for route in graph.routes)
+    route_paths = frozenset(
+        route.url_path for route in graph.routes if not route.is_wildcard
+    )
+
+    explicit: dict[Transition, list[NavEdge]] = defaultdict(list)
+    shared: list[NavEdge] = []
+
+    for edge in graph.edges:
+        if edge.to_path not in known:
+            continue
+        if edge.from_path is None:
+            shared.append(edge)
+            continue
+        if edge.from_path not in known or edge.from_path == edge.to_path:
+            continue
+        explicit[(edge.from_path, edge.to_path)].append(edge)
+
+    return GraphIndex(
+        route_paths=route_paths,
+        known=known,
+        explicit_edges={
+            key: tuple(sorted(value, key=_edge_sort_key))
+            for key, value in explicit.items()
+        },
+        shared_edges=tuple(sorted(shared, key=_edge_sort_key)),
+    )
+
+
+def adjacency_with_evidence(
+    index: GraphIndex,
+    *,
+    start: str,
+) -> dict[Transition, tuple[NavEdge, ...]]:
+    """Adjacency for one start route, keeping every edge that justifies a hop.
+
+    A transition can be justified by more than one ``NavEdge`` (two Links, a
+    Link plus a redirect). Callers get the whole set, not an arbitrary winner.
+    """
+    transitions: dict[Transition, list[NavEdge]] = {
+        key: list(value) for key, value in index.explicit_edges.items()
+    }
+
+    if start in index.known:
+        for edge in index.shared_edges:
+            if start == edge.to_path:
+                continue
+            transitions.setdefault((start, edge.to_path), []).append(edge)
+
+    return {
+        key: tuple(sorted(value, key=_edge_sort_key))
+        for key, value in transitions.items()
+    }
+
+
+def enumerate_paths(
+    graph: JourneyGraph,
+    *,
+    start: str | None = None,
+    max_depth: int = 5,
+    max_paths: int = 40,
+    index: GraphIndex | None = None,
+) -> Enumeration:
+    """Enumerate simple paths from a start route and report cap effects.
+
+    Paths are ordered longest-first, then lexically, so ecommerce-style funnels
+    surface ahead of shorter ones and output stays deterministic.
+    """
+    graph_index = index if index is not None else build_graph_index(graph)
+    if not graph_index.route_paths:
+        return Enumeration(paths=())
+
+    start_path = start or default_start(graph.routes)
+    if start_path not in graph_index.route_paths:
+        return Enumeration(paths=())
+
+    adj = _adjacency(graph_index, start_path)
+    raw, clipped, depth_limited = _enumerate_simple_paths(
+        adj,
+        start_path,
+        max_depth=max_depth,
+        max_paths=max_paths,
+    )
+    raw.sort(key=lambda steps: (-len(steps), steps))
+    return Enumeration(
+        paths=tuple(JourneyPath(steps=steps) for steps in raw),
+        clipped=clipped,
+        depth_limited=depth_limited,
+    )
+
 
 def build_journeys(
     graph: JourneyGraph,
@@ -52,19 +187,12 @@ def build_journeys(
     max_paths: int = 40,
 ) -> tuple[JourneyPath, ...]:
     """Enumerate simple paths from a start route through expanded nav edges."""
-    route_paths = {r.url_path for r in graph.routes if not r.is_wildcard}
-    if not route_paths:
-        return ()
-
-    start_path = start or _default_start(graph.routes)
-    if start_path not in route_paths:
-        return ()
-
-    adj = _adjacency(graph.routes, graph.edges, start_path)
-    raw = _enumerate_simple_paths(adj, start_path, max_depth=max_depth, max_paths=max_paths)
-    # Prefer longer funnels first (ecommerce-style), then lexical for stability.
-    raw.sort(key=lambda steps: (-len(steps), steps))
-    return tuple(JourneyPath(steps=steps) for steps in raw)
+    return enumerate_paths(
+        graph,
+        start=start,
+        max_depth=max_depth,
+        max_paths=max_paths,
+    ).paths
 
 
 def journeys_by_end(journeys: Iterable[JourneyPath]) -> EndRouteMap:
@@ -140,7 +268,8 @@ def serialize_end_routes(graphs: Sequence[JourneyGraph]) -> Mapping[str, object]
     return {"projects": [project_payload(graph) for graph in graphs]}
 
 
-def _default_start(routes: tuple[RouteNode, ...]) -> str:
+def default_start(routes: tuple[RouteNode, ...]) -> str:
+    """The route zero-length journeys start from: ``/``, then an index, then any."""
     for route in routes:
         if route.url_path == "/":
             return route.url_path
@@ -153,64 +282,12 @@ def _default_start(routes: tuple[RouteNode, ...]) -> str:
     return "/"
 
 
-def _adjacency(
-    routes: tuple[RouteNode, ...],
-    edges: tuple[NavEdge, ...],
-    start_path: str,
-) -> dict[str, list[str]]:
+def _adjacency(index: GraphIndex, start_path: str) -> dict[str, list[str]]:
     """Build from→[to…] including expansion of shared (from_path=None) edges."""
-    layout_routes: dict[str, list[str]] = defaultdict(list)
-    for route in routes:
-        if route.is_wildcard:
-            continue
-        if route.layout:
-            layout_routes[route.layout].append(route.url_path)
-
-    known = {r.url_path for r in routes}
     adj: dict[str, set[str]] = defaultdict(set)
-
-    for edge in edges:
-        if edge.to_path not in known:
-            continue
-
-        sources = _resolve_from_paths(edge, routes, layout_routes, start_path)
-        for src in sources:
-            if src == edge.to_path:
-                continue
-            if src not in known:
-                continue
-            adj[src].add(edge.to_path)
-
+    for src, dst in adjacency_with_evidence(index, start=start_path):
+        adj[src].add(dst)
     return {src: sorted(dests) for src, dests in adj.items()}
-
-
-def _resolve_from_paths(
-    edge: NavEdge,
-    routes: tuple[RouteNode, ...],
-    layout_routes: dict[str, list[str]],
-    start_path: str,
-) -> list[str]:
-    if edge.from_path is not None:
-        return [edge.from_path]
-
-    # Shared chrome: if edge lives next to a layout file, treat as global nav
-    # from the app entry (start). Avoids exploding into a full clique among
-    # every layout sibling (admin sidebars).
-    layout = _layout_near_source(edge.source_file, layout_routes)
-    if layout is not None:
-        return [start_path]
-
-    # Auth forms / misc shared components → from entry as well
-    return [start_path]
-
-
-def _layout_near_source(source_file: str, layout_routes: dict[str, list[str]]) -> str | None:
-    src_dir = str(Path(source_file).parent).replace("\\", "/")
-    for layout in layout_routes:
-        layout_dir = str(Path(layout).parent).replace("\\", "/")
-        if src_dir == layout_dir:
-            return layout
-    return None
 
 
 def _enumerate_simple_paths(
@@ -219,25 +296,45 @@ def _enumerate_simple_paths(
     *,
     max_depth: int,
     max_paths: int,
-) -> list[tuple[str, ...]]:
+) -> tuple[list[tuple[str, ...]], bool, bool]:
+    """DFS with explicit cap accounting.
+
+    Returns ``(paths, clipped, depth_limited)``. ``clipped`` is set only when the
+    path cap actually suppressed an exploration (a successor existed and was not
+    visited), so a run that lands exactly on ``max_paths`` with nothing left to
+    explore is not misreported as truncated.
+    """
     paths: list[tuple[str, ...]] = []
+    flags = {"clipped": False, "depth_limited": False}
+
+    def has_unvisited_successor(current: list[str]) -> bool:
+        return any(nxt not in current for nxt in adj.get(current[-1], []))
 
     def dfs(current: list[str]) -> None:
-        if len(paths) >= max_paths:
-            return
         if len(current) >= 2:
             paths.append(tuple(current))
+            if len(paths) >= max_paths:
+                if has_unvisited_successor(current):
+                    flags["clipped"] = True
+                return
         if len(current) > max_depth:
+            if has_unvisited_successor(current):
+                flags["depth_limited"] = True
             return
         for nxt in adj.get(current[-1], []):
             if nxt in current:
                 continue
-            dfs(current + [nxt])
             if len(paths) >= max_paths:
+                flags["clipped"] = True
                 return
+            dfs(current + [nxt])
 
     dfs([start])
-    return paths
+    return paths, flags["clipped"], flags["depth_limited"]
+
+
+def _edge_sort_key(edge: NavEdge) -> tuple[str, int, str]:
+    return (edge.source_file, edge.source_line, edge.kind)
 
 
 def format_journey(path: JourneyPath) -> str:

@@ -19,6 +19,7 @@ CLI::
 
 from __future__ import annotations
 
+from rhumb._version import __version__
 from rhumb.analysis import AnalysisContext, analyze, print_prerequisites, run_prerequisites
 from rhumb.cli import main
 from rhumb.framework import FrameworkDetection, detect_all_frameworks, format_projects
@@ -40,12 +41,15 @@ from rhumb.journeys.types import (
     RouteNode,
     RouteSource,
 )
+from rhumb.query import query_codebase, query_funnel
 
 __all__ = [
     # Primary API
     "extract_end_routes",
     "extract_journeys",
     "analyze",
+    "query_codebase",
+    "query_funnel",
     "JourneyGraph",
     "JourneyPath",
     "RouteNode",
@@ -69,5 +73,3 @@ __all__ = [
     "print_prerequisites",
     "format_projects",
 ]
-
-__version__ = "0.1.0"

@@ -101,6 +101,43 @@ rhumb ./my-app --instrument
 
 Stdout is only the JSON envelope when you use `--journey` (verbose detail goes to stderr).
 
+### Query mode (Wave 1: funnels)
+
+```bash
+# What leads to this route?
+rhumb ./my-app --query "what leads to /checkout?"
+
+# Same question, human-readable
+rhumb ./my-app --query "what leads to /checkout?" --format text
+
+# Skip the text parser
+rhumb ./my-app --target /checkout
+
+# Only count paths that start at a known route
+rhumb ./my-app --target /checkout --scope from --from /cart
+
+# CI: fail when there is no funnel
+rhumb ./my-app --query "what leads to /nonexistent" --fail-on-empty   # exit 3
+```
+
+Every query returns one envelope (`schema_version: "1"`) with
+`intent`, `answer`, `results[].data.funnels`, per-hop `evidence`, `capabilities`,
+`unresolved`, and `gaps`. `--format text` is a view over that same envelope.
+
+Two rules worth knowing:
+
+- **Absence is labelled.** `no_path_in_graph` means the search was complete;
+  `enumeration_truncated`, `entries_truncated`, and `no_path_within_max_depth`
+  mean it was not. The CLI never says "unreachable" when the search was bounded.
+- **Caps are per project.** `--top-k` limits what is shown; `paths_available`
+  reports how many were found. Neither silently drops an answer.
+
+Wave 1 does not extract analytics events, embed anything, or call a model.
+`--intent locate` (and the other non-funnel intents) return an envelope that
+reports the missing capability instead of guessing. The contract and its
+deliberate deviations from the planning docs live in
+[`src/rhumb/query/schema/README.md`](./src/rhumb/query/schema/README.md).
+
 ---
 
 ## Library (programmatic)
@@ -126,6 +163,29 @@ for project in result["projects"]:
 payload = json.dumps(result, indent=2)
 json.dump(result, open("journeys.json", "w"), indent=2)
 ```
+
+### Query: funnel from a route
+
+```python
+from rhumb import query_funnel, query_codebase
+
+# Target already known
+payload = query_funnel("./my-app", "/checkout")
+answer = payload["answer"]          # {kind, subject, path_count, confidence, ...}
+result = payload["results"][0]
+for path in result["data"]["funnels"]["/checkout"]:
+    print(" → ".join(path["steps"]), path["confidence"])
+    for edge in path["edges"]:
+        for evidence in edge["evidence"]:
+            print("  ", evidence["source_file"], evidence["source_line"])
+
+# Target parsed from text (rules only in Wave 1 — no model)
+payload = query_codebase("./my-app", "what leads to /checkout?")
+```
+
+`query_funnel` never prints and never raises for "no paths": absence is reported
+in `answer.path_count == 0` plus a typed `unresolved` reason. It raises
+`ValueError` only for invalid input (bad caps, unknown `--from`).
 
 ### Reuse detection across calls
 
@@ -204,6 +264,11 @@ Always one envelope (single app or monorepo):
 | `gaps` | What we could **not** resolve (same rows `-v` prints) |
 
 Monorepo = multiple objects inside `projects`.
+
+> This envelope is frozen by golden tests in `tests/golden/journey/`. Treat any
+> diff there as a contract change and regenerate deliberately
+> (`RHUMB_UPDATE_GOLDEN=1 uv run pytest tests/test_golden_journey.py`), never as
+> incidental cleanup.
 
 ### CLI sample session
 

@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from rhumb.framework import FrameworkDetection
+from rhumb.framework import FrameworkDetection, iter_files
 from rhumb.journeys.parse_js import (
     JsParseResult,
     extract_imports,
@@ -40,7 +40,7 @@ from rhumb.journeys.types import (
 )
 
 SOURCE_EXTENSIONS = (".tsx", ".ts", ".jsx", ".js")
-SKIP_DIRS = frozenset({"node_modules", "dist", "build", ".git", ".tanstack"})
+EXTRA_SKIP = frozenset({".tanstack"})
 NAV_SCAN_MARKERS = (
     "<Link",
     "<Navigate",
@@ -452,10 +452,8 @@ def extract_filesystem_routes(
 
     seen_urls: dict[str, str] = {}
 
-    for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix not in SOURCE_EXTENSIONS:
-            continue
-        if any(part in SKIP_DIRS for part in path.parts):
+    for path in iter_files(root, extra_skip=EXTRA_SKIP):
+        if path.suffix not in SOURCE_EXTENSIONS:
             continue
         if path.stem == "__virtual":
             continue
@@ -629,10 +627,8 @@ def extract_code_based_routes(
     gaps: list[JourneyGap] = []
     seen: set[str] = set()
 
-    for path in sorted(project_dir.rglob("*")):
-        if not path.is_file() or path.suffix not in SOURCE_EXTENSIONS:
-            continue
-        if any(part in SKIP_DIRS for part in path.parts):
+    for path in iter_files(project_dir, extra_skip=EXTRA_SKIP):
+        if path.suffix not in SOURCE_EXTENSIONS:
             continue
         try:
             text = path.read_text(encoding="utf-8")
@@ -1507,10 +1503,8 @@ def resolve_path_expression(
 
 def iter_nav_candidate_files(project_dir: Path) -> list[Path]:
     files: list[Path] = []
-    for path in sorted(project_dir.rglob("*")):
-        if not path.is_file() or path.suffix not in SOURCE_EXTENSIONS:
-            continue
-        if any(part in SKIP_DIRS for part in path.parts):
+    for path in iter_files(project_dir, extra_skip=EXTRA_SKIP):
+        if path.suffix not in SOURCE_EXTENSIONS:
             continue
         # Skip generated route tree (no real nav)
         if path.name.startswith("routeTree.gen"):

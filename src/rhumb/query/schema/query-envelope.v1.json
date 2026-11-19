@@ -1,0 +1,382 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/satnam-sandhu/rhumb/src/rhumb/query/schema/query-envelope.v1.json",
+  "title": "Rhumb query envelope v1",
+  "description": "Frozen Wave 1 contract. Every query mode returns exactly this shape. See README.md in this directory for vocabularies and recorded deviations from the planning docs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "mode",
+    "rhumb_version",
+    "query",
+    "backend",
+    "model",
+    "intent",
+    "intent_confidence",
+    "filters",
+    "projects",
+    "counts",
+    "answer",
+    "capabilities",
+    "results",
+    "unresolved",
+    "gaps"
+  ],
+  "properties": {
+    "schema_version": { "const": "1" },
+    "mode": { "const": "query" },
+    "rhumb_version": { "type": "string", "minLength": 1 },
+    "query": { "type": ["string", "null"] },
+    "backend": {
+      "type": "string",
+      "description": "Vocabulary (open set): journey_graph | lexical | model2vec+lexical"
+    },
+    "model": {
+      "oneOf": [{ "$ref": "#/$defs/model" }, { "type": "null" }]
+    },
+    "intent": {
+      "type": "string",
+      "description": "Vocabulary (open set): funnel | locate | architecture | impact | runtime"
+    },
+    "intent_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+    "filters": { "$ref": "#/$defs/filters" },
+    "projects": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/project" }
+    },
+    "counts": {
+      "type": "object",
+      "description": "Returned result count per kind. Additional kinds may appear in later waves.",
+      "additionalProperties": { "type": "integer", "minimum": 0 }
+    },
+    "answer": {
+      "oneOf": [{ "$ref": "#/$defs/answer" }, { "type": "null" }]
+    },
+    "capabilities": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/capability" }
+    },
+    "results": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/result" }
+    },
+    "unresolved": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/unresolved" }
+    },
+    "gaps": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/gap" }
+    }
+  },
+  "$defs": {
+    "confidence": { "enum": ["low", "medium", "high"] },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "revision", "model2vec"],
+      "properties": {
+        "name": { "type": "string" },
+        "revision": { "type": "string" },
+        "model2vec": { "type": "string" }
+      }
+    },
+    "filters": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kinds",
+        "top_k",
+        "per_kind",
+        "min_relevance",
+        "scope",
+        "from",
+        "max_depth",
+        "max_paths_per_entry",
+        "max_paths_total",
+        "max_entries"
+      ],
+      "properties": {
+        "kinds": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "top_k": { "type": "integer", "minimum": 1 },
+        "per_kind": { "type": "boolean" },
+        "min_relevance": {
+          "type": ["object", "number", "null"],
+          "description": "Null until retrieval lands (Wave 3)."
+        },
+        "scope": { "enum": ["default", "from", "all_entries"] },
+        "from": { "type": ["string", "null"] },
+        "max_depth": { "type": "integer", "minimum": 1 },
+        "max_paths_per_entry": { "type": "integer", "minimum": 1 },
+        "max_paths_total": { "type": "integer", "minimum": 1 },
+        "max_entries": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "framework",
+        "root",
+        "entries_considered",
+        "total_entries",
+        "entry_routes",
+        "truncated"
+      ],
+      "properties": {
+        "framework": { "type": "string" },
+        "root": { "type": "string", "minLength": 1 },
+        "entries_considered": { "type": "integer", "minimum": 0 },
+        "total_entries": { "type": "integer", "minimum": 0 },
+        "entry_routes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "answer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "subject",
+        "project_roots",
+        "path_count",
+        "paths_available",
+        "confidence",
+        "truncated",
+        "depth_limited"
+      ],
+      "properties": {
+        "kind": { "const": "funnel" },
+        "subject": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "route"],
+          "properties": {
+            "kind": { "const": "route" },
+            "route": { "type": "string" }
+          }
+        },
+        "project_roots": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "path_count": { "type": "integer", "minimum": 0 },
+        "paths_available": { "type": "integer", "minimum": 0 },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "truncated": { "type": "boolean" },
+        "depth_limited": { "type": "boolean" }
+      }
+    },
+    "capability": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "required", "status", "reason"],
+      "properties": {
+        "id": { "type": "string" },
+        "required": { "type": "boolean" },
+        "status": { "enum": ["used", "skipped", "unavailable", "failed"] },
+        "reason": { "type": ["string", "null"] }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "id",
+        "title",
+        "project_root",
+        "framework",
+        "score",
+        "relevance",
+        "data",
+        "evidence"
+      ],
+      "properties": {
+        "kind": { "type": "string" },
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "project_root": { "type": "string", "minLength": 1 },
+        "framework": { "type": "string" },
+        "score": { "type": ["number", "null"] },
+        "relevance": { "type": ["number", "null"] },
+        "data": { "type": "object" },
+        "evidence": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/evidence" }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "kind": { "const": "route" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "properties": { "data": { "$ref": "#/$defs/routeData" } }
+          }
+        }
+      ]
+    },
+    "routeData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "route",
+        "component",
+        "page_file",
+        "layout",
+        "is_index",
+        "is_wildcard",
+        "confidence",
+        "source_file",
+        "source_line",
+        "funnels",
+        "truncated",
+        "depth_limited",
+        "paths_available"
+      ],
+      "properties": {
+        "route": { "type": "string" },
+        "component": { "type": ["string", "null"] },
+        "page_file": {
+          "type": ["string", "null"],
+          "description": "Null until event/route linking lands (Wave 2)."
+        },
+        "layout": { "type": ["string", "null"] },
+        "is_index": { "type": "boolean" },
+        "is_wildcard": { "type": "boolean" },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "source_file": { "type": "string" },
+        "source_line": { "type": "integer", "minimum": 1 },
+        "funnels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/pathObject" }
+          }
+        },
+        "truncated": { "type": "boolean" },
+        "depth_limited": { "type": "boolean" },
+        "paths_available": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "pathObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["steps", "confidence", "edges", "entry", "target"],
+      "properties": {
+        "steps": {
+          "type": "array",
+          "minItems": 2,
+          "items": { "type": "string" }
+        },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "edges": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/transition" }
+        },
+        "entry": { "$ref": "#/$defs/routeRef" },
+        "target": { "$ref": "#/$defs/routeRef" }
+      }
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "confidence", "shared_chrome", "evidence"],
+      "properties": {
+        "from": { "type": "string" },
+        "to": { "type": "string" },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "shared_chrome": {
+          "type": "boolean",
+          "description": "True when this hop came from an edge with no from_path (global nav), attributed to the entry route."
+        },
+        "evidence": {
+          "type": "array",
+          "description": "Every candidate NavEdge for this hop; may be empty when inferred.",
+          "items": { "$ref": "#/$defs/edgeRef" }
+        }
+      }
+    },
+    "edgeRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_file", "source_line", "kind", "confidence"],
+      "properties": {
+        "source_file": { "type": "string" },
+        "source_line": { "type": "integer", "minimum": 1 },
+        "kind": { "type": "string" },
+        "confidence": { "$ref": "#/$defs/confidence" }
+      }
+    },
+    "routeRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["route", "source_file", "source_line", "confidence"],
+      "properties": {
+        "route": { "type": "string" },
+        "source_file": { "type": "string" },
+        "source_line": { "type": "integer", "minimum": 1 },
+        "confidence": { "$ref": "#/$defs/confidence" }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_file",
+        "source_line",
+        "analyzer",
+        "method",
+        "confidence"
+      ],
+      "properties": {
+        "source_file": { "type": "string" },
+        "source_line": { "type": "integer", "minimum": 1 },
+        "analyzer": { "const": "journey_graph" },
+        "method": {
+          "type": "string",
+          "pattern": "^(route_definition|nav_edge:(link|navigate|nav_config|redirect|filesystem))$"
+        },
+        "confidence": { "$ref": "#/$defs/confidence" }
+      }
+    },
+    "unresolved": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "project_root", "message"],
+      "properties": {
+        "kind": { "type": "string" },
+        "project_root": { "type": ["string", "null"] },
+        "message": { "type": "string", "minLength": 1 },
+        "source_file": { "type": "string" },
+        "source_line": { "type": "integer", "minimum": 1 },
+        "max_depth": { "type": "integer", "minimum": 1 },
+        "candidates": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "gap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project_root", "message", "confidence"],
+      "properties": {
+        "project_root": { "type": "string" },
+        "message": { "type": "string", "minLength": 1 },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "source_file": { "type": "string" },
+        "source_line": { "type": "integer", "minimum": 1 }
+      }
+    }
+  }
+}

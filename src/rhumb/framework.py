@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterable, Iterator
 
 SKIP_DIRS = {"node_modules", "dist", "build", ".git", ".venv", "graphify-out"}
 
@@ -36,6 +38,24 @@ def resolve_project_dir(scan_root: Path, project_root: str | None) -> Path:
     return scan_root / project_root
 
 
+def iter_files(root: Path, *, extra_skip: Iterable[str] = ()) -> Iterator[Path]:
+    """Walk ``root`` yielding files, pruning skipped directories.
+
+    ``Path.rglob`` descends into ``node_modules``/``dist`` and only afterwards
+    lets callers discard those paths, which costs tens of seconds on a real
+    frontend repo. Pruning during the walk yields the same file set (for any
+    root that is not itself inside a skipped directory) at a fraction of the
+    cost. Order is deterministic: directories and files are sorted per level.
+    """
+    skip = set(SKIP_DIRS)
+    skip.update(extra_skip)
+    resolved = root.resolve()
+    for dirpath, dirnames, filenames in os.walk(resolved):
+        dirnames[:] = sorted(name for name in dirnames if name not in skip)
+        for name in sorted(filenames):
+            yield Path(dirpath) / name
+
+
 def detect_all_frameworks(project_path: Path) -> list[FrameworkDetection]:
     """Detect frameworks across a repo, including monorepo subpackages."""
     root = project_path.resolve()
@@ -55,7 +75,9 @@ def detect_all_frameworks(project_path: Path) -> list[FrameworkDetection]:
 
 def _find_package_json_files(root: Path) -> list[Path]:
     found: list[Path] = []
-    for path in root.rglob("package.json"):
+    for path in iter_files(root):
+        if path.name != "package.json":
+            continue
         if any(part in SKIP_DIRS for part in path.parts):
             continue
         found.append(path)

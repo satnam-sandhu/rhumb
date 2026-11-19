@@ -1,14 +1,15 @@
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 from rhumb.framework import (
     CODE_EXTENSIONS,
-    SKIP_DIRS,
     FrameworkDetection,
     detect_all_frameworks,
     format_projects,
+    iter_files,
 )
 
 
@@ -23,11 +24,7 @@ def scan_project(path: Path) -> dict:
     """Walk the tree for frontend-ish source files (no external indexer)."""
     root = path.resolve()
     code_files: list[str] = []
-    for candidate in root.rglob("*"):
-        if not candidate.is_file():
-            continue
-        if any(part in SKIP_DIRS for part in candidate.parts):
-            continue
+    for candidate in iter_files(root):
         if candidate.suffix.lower() not in CODE_EXTENSIONS:
             continue
         code_files.append(str(candidate))
@@ -87,7 +84,8 @@ def run_prerequisites(project_path: Path) -> AnalysisContext:
 
 
 def print_prerequisites(context: AnalysisContext) -> None:
-    print(f"Valid project path: {context.project_path}")
-    print(format_summary(context.corpus))
-    print()
-    print(format_projects(context.projects))
+    """Diagnostics only — always stderr so stdout stays machine-readable."""
+    print(f"Valid project path: {context.project_path}", file=sys.stderr)
+    print(format_summary(context.corpus), file=sys.stderr)
+    print(file=sys.stderr)
+    print(format_projects(context.projects), file=sys.stderr)

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from rhumb.framework import FrameworkDetection
+from rhumb.framework import FrameworkDetection, iter_files
 from rhumb.journeys.parse_js import (
     JsParseResult,
     extract_imports,
@@ -65,12 +65,8 @@ def find_route_candidates(project_dir: Path) -> list[RouteCandidate]:
     project_dir = project_dir.resolve()
     candidates: list[RouteCandidate] = []
 
-    for path in sorted(project_dir.rglob("*")):
-        if not path.is_file():
-            continue
+    for path in iter_files(project_dir):
         if path.suffix not in {".tsx", ".ts", ".jsx", ".js"}:
-            continue
-        if any(part in path.parts for part in {"node_modules", "dist", "build"}):
             continue
 
         try:
@@ -798,10 +794,8 @@ def from_path_for_file(source_file: str, file_routes: dict[str, list[str]]) -> s
 
 def iter_nav_candidate_files(project_dir: Path) -> list[Path]:
     files: list[Path] = []
-    for path in sorted(project_dir.rglob("*")):
-        if not path.is_file() or path.suffix not in set(SOURCE_EXTENSIONS):
-            continue
-        if any(part in path.parts for part in {"node_modules", "dist", "build"}):
+    for path in iter_files(project_dir):
+        if path.suffix not in set(SOURCE_EXTENSIONS):
             continue
         try:
             text = path.read_text(encoding="utf-8")
