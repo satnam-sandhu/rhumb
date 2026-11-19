@@ -1,0 +1,283 @@
+{
+  "answer": {
+    "confidence": "high",
+    "depth_limited": false,
+    "kind": "funnel",
+    "path_count": 2,
+    "paths_available": 2,
+    "project_roots": [
+      "."
+    ],
+    "subject": {
+      "kind": "route",
+      "route": "/checkout"
+    },
+    "truncated": false
+  },
+  "backend": "journey_graph",
+  "capabilities": [
+    {
+      "id": "journey_graph",
+      "reason": null,
+      "required": true,
+      "status": "used"
+    },
+    {
+      "id": "event_graph",
+      "reason": "introduced in Wave 2",
+      "required": false,
+      "status": "unavailable"
+    },
+    {
+      "id": "semantic_search",
+      "reason": "introduced in Wave 3",
+      "required": false,
+      "status": "unavailable"
+    },
+    {
+      "id": "code_graph",
+      "reason": "introduced in Wave 5",
+      "required": false,
+      "status": "unavailable"
+    },
+    {
+      "id": "runtime_validation",
+      "reason": "introduced in Wave 7",
+      "required": false,
+      "status": "unavailable"
+    }
+  ],
+  "counts": {
+    "route": 1
+  },
+  "filters": {
+    "from": null,
+    "kinds": null,
+    "max_depth": 5,
+    "max_entries": 50,
+    "max_paths_per_entry": 40,
+    "max_paths_total": 200,
+    "min_relevance": null,
+    "per_kind": false,
+    "scope": "all_entries",
+    "top_k": 5
+  },
+  "gaps": [
+    {
+      "confidence": "medium",
+      "message": "nav config path not in route tree: /legacy",
+      "project_root": ".",
+      "source_file": "src/layout/Sidebar.tsx",
+      "source_line": 1
+    }
+  ],
+  "intent": "funnel",
+  "intent_confidence": 1.0,
+  "mode": "query",
+  "model": null,
+  "projects": [
+    {
+      "entries_considered": 2,
+      "entry_routes": [
+        "/",
+        "/signin"
+      ],
+      "framework": "react-router",
+      "root": ".",
+      "total_entries": 2,
+      "truncated": false
+    }
+  ],
+  "query": null,
+  "results": [
+    {
+      "data": {
+        "component": "src/pages/Checkout.tsx",
+        "confidence": "high",
+        "depth_limited": false,
+        "funnels": {
+          "/checkout": [
+            {
+              "confidence": "high",
+              "edges": [
+                {
+                  "confidence": "high",
+                  "evidence": [
+                    {
+                      "confidence": "high",
+                      "kind": "link",
+                      "source_file": "src/pages/SignIn.tsx",
+                      "source_line": 3
+                    }
+                  ],
+                  "from": "/signin",
+                  "shared_chrome": false,
+                  "to": "/"
+                },
+                {
+                  "confidence": "high",
+                  "evidence": [
+                    {
+                      "confidence": "high",
+                      "kind": "link",
+                      "source_file": "src/pages/Home.tsx",
+                      "source_line": 3
+                    }
+                  ],
+                  "from": "/",
+                  "shared_chrome": false,
+                  "to": "/cart"
+                },
+                {
+                  "confidence": "high",
+                  "evidence": [
+                    {
+                      "confidence": "high",
+                      "kind": "link",
+                      "source_file": "src/pages/Cart.tsx",
+                      "source_line": 3
+                    }
+                  ],
+                  "from": "/cart",
+                  "shared_chrome": false,
+                  "to": "/checkout"
+                }
+              ],
+              "entry": {
+                "confidence": "high",
+                "route": "/signin",
+                "source_file": "src/App.tsx",
+                "source_line": 18
+              },
+              "steps": [
+                "/signin",
+                "/",
+                "/cart",
+                "/checkout"
+              ],
+              "target": {
+                "confidence": "high",
+                "route": "/checkout",
+                "source_file": "src/App.tsx",
+                "source_line": 16
+              }
+            },
+            {
+              "confidence": "high",
+              "edges": [
+                {
+                  "confidence": "high",
+                  "evidence": [
+                    {
+                      "confidence": "high",
+                      "kind": "link",
+                      "source_file": "src/pages/Home.tsx",
+                      "source_line": 3
+                    }
+                  ],
+                  "from": "/",
+                  "shared_chrome": false,
+                  "to": "/cart"
+                },
+                {
+                  "confidence": "high",
+                  "evidence": [
+                    {
+                      "confidence": "high",
+                      "kind": "link",
+                      "source_file": "src/pages/Cart.tsx",
+                      "source_line": 3
+                    }
+                  ],
+                  "from": "/cart",
+                  "shared_chrome": false,
+                  "to": "/checkout"
+                }
+              ],
+              "entry": {
+                "confidence": "high",
+                "route": "/",
+                "source_file": "src/App.tsx",
+                "source_line": 14
+              },
+              "steps": [
+                "/",
+                "/cart",
+                "/checkout"
+              ],
+              "target": {
+                "confidence": "high",
+                "route": "/checkout",
+                "source_file": "src/App.tsx",
+                "source_line": 16
+              }
+            }
+          ]
+        },
+        "is_index": false,
+        "is_wildcard": false,
+        "layout": "src/layout/AppLayout.tsx",
+        "page_file": null,
+        "paths_available": 2,
+        "route": "/checkout",
+        "source_file": "src/App.tsx",
+        "source_line": 16,
+        "truncated": false
+      },
+      "evidence": [
+        {
+          "analyzer": "journey_graph",
+          "confidence": "high",
+          "method": "route_definition",
+          "source_file": "src/App.tsx",
+          "source_line": 14
+        },
+        {
+          "analyzer": "journey_graph",
+          "confidence": "high",
+          "method": "route_definition",
+          "source_file": "src/App.tsx",
+          "source_line": 16
+        },
+        {
+          "analyzer": "journey_graph",
+          "confidence": "high",
+          "method": "route_definition",
+          "source_file": "src/App.tsx",
+          "source_line": 18
+        },
+        {
+          "analyzer": "journey_graph",
+          "confidence": "high",
+          "method": "nav_edge:link",
+          "source_file": "src/pages/Cart.tsx",
+          "source_line": 3
+        },
+        {
+          "analyzer": "journey_graph",
+          "confidence": "high",
+          "method": "nav_edge:link",
+          "source_file": "src/pages/Home.tsx",
+          "source_line": 3
+        },
+        {
+          "analyzer": "journey_graph",
+          "confidence": "high",
+          "method": "nav_edge:link",
+          "source_file": "src/pages/SignIn.tsx",
+          "source_line": 3
+        }
+      ],
+      "framework": "react-router",
+      "id": "route:.:/checkout",
+      "kind": "route",
+      "project_root": ".",
+      "relevance": null,
+      "score": null,
+      "title": "/checkout"
+    }
+  ],
+  "rhumb_version": "<version>",
+  "schema_version": "1",
+  "unresolved": []
+}

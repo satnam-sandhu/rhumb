@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/satnam-sandhu/rhumb/src/rhumb/query/schema/query-envelope.v1.json",
   "title": "Rhumb query envelope v1",
-  "description": "Frozen Wave 1 contract. Every query mode returns exactly this shape. See README.md in this directory for vocabularies and recorded deviations from the planning docs.",
+  "description": "Frozen query contract. Every query mode returns exactly this shape. Wave 2 added the event result kind and the event answer subject additively; see README.md in this directory for vocabularies, coverage semantics, and recorded deviations from the planning docs.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -113,7 +113,12 @@
         "max_depth": { "type": "integer", "minimum": 1 },
         "max_paths_per_entry": { "type": "integer", "minimum": 1 },
         "max_paths_total": { "type": "integer", "minimum": 1 },
-        "max_entries": { "type": "integer", "minimum": 1 }
+        "max_entries": { "type": "integer", "minimum": 1 },
+        "event_calls": {
+          "type": "array",
+          "description": "Custom --event-call callees that were in effect. Optional: absent (not null) when empty, so adding it is not a breaking change.",
+          "items": { "type": "string", "minLength": 1 }
+        }
       }
     },
     "project": {
@@ -155,13 +160,10 @@
       "properties": {
         "kind": { "const": "funnel" },
         "subject": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["kind", "route"],
-          "properties": {
-            "kind": { "const": "route" },
-            "route": { "type": "string" }
-          }
+          "oneOf": [
+            { "$ref": "#/$defs/routeSubject" },
+            { "$ref": "#/$defs/eventSubject" }
+          ]
         },
         "project_roots": {
           "type": "array",
@@ -172,6 +174,29 @@
         "confidence": { "$ref": "#/$defs/confidence" },
         "truncated": { "type": "boolean" },
         "depth_limited": { "type": "boolean" }
+      }
+    },
+    "routeSubject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "route"],
+      "properties": {
+        "kind": { "const": "route" },
+        "route": { "type": "string" }
+      }
+    },
+    "eventSubject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "name", "project_root", "linked_routes"],
+      "properties": {
+        "kind": { "const": "event" },
+        "name": { "type": "string", "minLength": 1 },
+        "project_root": { "type": "string", "minLength": 1 },
+        "linked_routes": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
       }
     },
     "capability": {
@@ -222,8 +247,85 @@
           "then": {
             "properties": { "data": { "$ref": "#/$defs/routeData" } }
           }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "event" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "properties": { "data": { "$ref": "#/$defs/eventData" } }
+          }
         }
       ]
+    },
+    "eventData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "callee",
+        "source_file",
+        "source_line",
+        "call_sites",
+        "links",
+        "linked_routes",
+        "funnels",
+        "truncated",
+        "depth_limited",
+        "paths_available"
+      ],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "callee": { "type": "string" },
+        "source_file": { "type": "string" },
+        "source_line": { "type": "integer", "minimum": 1 },
+        "call_sites": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/callSite" }
+        },
+        "links": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/eventLink" }
+        },
+        "linked_routes": {
+          "type": "array",
+          "description": "Derived from links, in the same order; kept because it is the shape consumers expect from the planning docs.",
+          "items": { "type": "string" }
+        },
+        "funnels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": { "$ref": "#/$defs/pathObject" }
+          }
+        },
+        "truncated": { "type": "boolean" },
+        "depth_limited": { "type": "boolean" },
+        "paths_available": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "callSite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_file", "source_line", "callee", "detector"],
+      "properties": {
+        "source_file": { "type": "string" },
+        "source_line": { "type": "integer", "minimum": 1 },
+        "callee": { "type": "string" },
+        "detector": { "type": "string" }
+      }
+    },
+    "eventLink": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["route", "method", "confidence"],
+      "properties": {
+        "route": { "type": "string" },
+        "method": { "enum": ["page_file", "layout", "component_stem"] },
+        "confidence": { "$ref": "#/$defs/confidence" }
+      }
     },
     "routeData": {
       "type": "object",
@@ -248,7 +350,7 @@
         "component": { "type": ["string", "null"] },
         "page_file": {
           "type": ["string", "null"],
-          "description": "Null until event/route linking lands (Wave 2)."
+          "description": "Page component file, when derivation is provable (Wave 2). Null otherwise; never guessed."
         },
         "layout": { "type": ["string", "null"] },
         "is_index": { "type": "boolean" },
@@ -341,10 +443,13 @@
       "properties": {
         "source_file": { "type": "string" },
         "source_line": { "type": "integer", "minimum": 1 },
-        "analyzer": { "const": "journey_graph" },
+        "analyzer": {
+          "enum": ["journey_graph", "event_graph"],
+          "description": "Which capability produced this evidence row. Widened from a const in Wave 2 (additive: every Wave 1 document still validates)."
+        },
         "method": {
           "type": "string",
-          "pattern": "^(route_definition|nav_edge:(link|navigate|nav_config|redirect|filesystem))$"
+          "pattern": "^(route_definition|nav_edge:(link|navigate|nav_config|redirect|filesystem)|event_capture:(posthog|segment|firebase|custom)|event_link:(page_file|layout|component_stem))$"
         },
         "confidence": { "$ref": "#/$defs/confidence" }
       }

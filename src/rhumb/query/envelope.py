@@ -19,6 +19,7 @@ MODE_QUERY = "query"
 BACKEND_JOURNEY_GRAPH = "journey_graph"
 
 ANALYZER_JOURNEY_GRAPH = "journey_graph"
+ANALYZER_EVENT_GRAPH = "event_graph"
 
 #: Capability id → wave that introduces it (None = available now).
 CAPABILITY_WAVES: dict[str, int | None] = {
@@ -65,8 +66,9 @@ def filters_payload(
     max_paths_per_entry: int,
     max_paths_total: int,
     max_entries: int,
+    event_calls: Sequence[str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "kinds": None,
         "top_k": top_k,
         "per_kind": False,
@@ -78,6 +80,11 @@ def filters_payload(
         "max_paths_total": max_paths_total,
         "max_entries": max_entries,
     }
+    # Optional by policy: adding a *required* key is a breaking change, and a
+    # route-only query has no custom detectors to report.
+    if event_calls:
+        payload["event_calls"] = list(event_calls)
+    return payload
 
 
 def capability_rows(
@@ -85,26 +92,34 @@ def capability_rows(
     *,
     journey_graph_status: str = "used",
     journey_graph_reason: str | None = None,
+    event_graph_status: str = "skipped",
+    event_graph_reason: str | None = "no event target in this query",
+    extra_required: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
-    """Report every capability this intent could use, available or not."""
-    required = INTENT_CAPABILITIES.get(intent, ())
+    """Report every capability this intent could use, available or not.
+
+    Availability is per build; usage is per query. ``unavailable`` means this
+    build cannot run it at all (it lands in a later wave), while ``skipped`` means
+    it exists and this query did not need it.
+    """
+    required = set(INTENT_CAPABILITIES.get(intent, ())) | set(extra_required)
     rows: list[dict[str, Any]] = []
     for capability, wave in CAPABILITY_WAVES.items():
-        is_required = capability in required
         if capability == "journey_graph":
-            row = {
-                "status": journey_graph_status,
-                "reason": journey_graph_reason,
-            }
+            status = journey_graph_status
+            reason = journey_graph_reason
+        elif capability == "event_graph":
+            status = event_graph_status
+            reason = event_graph_reason
         else:
+            status = "unavailable"
             reason = f"introduced in Wave {wave}"
-            row = {"status": "unavailable", "reason": reason}
         rows.append(
             {
                 "id": capability,
-                "required": is_required,
-                "status": row["status"],
-                "reason": row["reason"],
+                "required": capability in required,
+                "status": status,
+                "reason": reason,
             }
         )
     return rows
@@ -116,11 +131,12 @@ def evidence_row(
     source_line: int,
     method: str,
     confidence: str,
+    analyzer: str = ANALYZER_JOURNEY_GRAPH,
 ) -> dict[str, Any]:
     return {
         "source_file": source_file,
         "source_line": source_line,
-        "analyzer": ANALYZER_JOURNEY_GRAPH,
+        "analyzer": analyzer,
         "method": method,
         "confidence": confidence,
     }
@@ -171,6 +187,7 @@ def route_result(
     depth_limited: bool,
     paths_available: int,
     evidence: Sequence[dict[str, Any]],
+    page_file: str | None = None,
 ) -> dict[str, Any]:
     return {
         "kind": "route",
@@ -183,13 +200,53 @@ def route_result(
         "data": {
             "route": route.url_path,
             "component": route.component,
-            "page_file": None,
+            "page_file": page_file,
             "layout": route.layout,
             "is_index": route.is_index,
             "is_wildcard": route.is_wildcard,
             "confidence": route.confidence.value,
             "source_file": route.source_file,
             "source_line": route.source_line,
+            "funnels": dict(funnels),
+            "truncated": truncated,
+            "depth_limited": depth_limited,
+            "paths_available": paths_available,
+        },
+        "evidence": dedupe_evidence(evidence),
+    }
+
+
+def event_result(
+    *,
+    name: str,
+    project_root: str,
+    framework: str,
+    call_sites: Sequence[Mapping[str, Any]],
+    links: Sequence[Mapping[str, Any]],
+    funnels: Mapping[str, Any],
+    truncated: bool,
+    depth_limited: bool,
+    paths_available: int,
+    evidence: Sequence[dict[str, Any]],
+) -> dict[str, Any]:
+    """One event, one project: every call site and every linked route."""
+    first = call_sites[0]
+    return {
+        "kind": "event",
+        "id": f"event:{project_root}:{name}",
+        "title": name,
+        "project_root": project_root,
+        "framework": framework,
+        "score": None,
+        "relevance": None,
+        "data": {
+            "name": name,
+            "callee": first["callee"],
+            "source_file": first["source_file"],
+            "source_line": first["source_line"],
+            "call_sites": [dict(site) for site in call_sites],
+            "links": [dict(link) for link in links],
+            "linked_routes": [link["route"] for link in links],
             "funnels": dict(funnels),
             "truncated": truncated,
             "depth_limited": depth_limited,
@@ -218,9 +275,26 @@ def project_block(
     }
 
 
+def route_subject(route: str) -> dict[str, Any]:
+    return {"kind": "route", "route": route}
+
+
+def event_subject(
+    name: str,
+    project_root: str,
+    linked_routes: Sequence[str],
+) -> dict[str, Any]:
+    return {
+        "kind": "event",
+        "name": name,
+        "project_root": project_root,
+        "linked_routes": list(linked_routes),
+    }
+
+
 def answer(
     *,
-    route: str,
+    subject: Mapping[str, Any],
     project_roots: Sequence[str],
     path_count: int,
     paths_available: int,
@@ -230,7 +304,7 @@ def answer(
 ) -> dict[str, Any]:
     return {
         "kind": "funnel",
-        "subject": {"kind": "route", "route": route},
+        "subject": dict(subject),
         "project_roots": sorted(project_roots),
         "path_count": path_count,
         "paths_available": paths_available,
@@ -329,6 +403,9 @@ def envelope(
     gaps: Sequence[dict[str, Any]],
     journey_graph_status: str = "used",
     journey_graph_reason: str | None = None,
+    event_graph_status: str = "skipped",
+    event_graph_reason: str | None = "no event target in this query",
+    extra_required: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Assemble the one envelope every query mode returns."""
     ordered_results = sort_results(results)
@@ -349,6 +426,9 @@ def envelope(
             intent,
             journey_graph_status=journey_graph_status,
             journey_graph_reason=journey_graph_reason,
+            event_graph_status=event_graph_status,
+            event_graph_reason=event_graph_reason,
+            extra_required=extra_required,
         ),
         "results": ordered_results,
         "unresolved": sort_unresolved(unresolved),

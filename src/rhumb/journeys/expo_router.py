@@ -23,7 +23,7 @@ from rhumb.journeys.parse_js import (
     parse_js_ts,
     string_literal_value,
 )
-from rhumb.journeys.react_router import (
+from rhumb.journeys.route_files import (
     build_file_route_index,
     from_path_for_file,
 )

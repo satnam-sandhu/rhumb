@@ -4,7 +4,7 @@ import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, Sequence
 
 SKIP_DIRS = {"node_modules", "dist", "build", ".git", ".venv", "graphify-out"}
 
@@ -36,6 +36,30 @@ def resolve_project_dir(scan_root: Path, project_root: str | None) -> Path:
     if not project_root or project_root == scan_root.name:
         return scan_root
     return scan_root / project_root
+
+
+def project_root_for_file(
+    scan_root: Path,
+    detections: Sequence[FrameworkDetection],
+    file: Path | str,
+) -> Path | None:
+    """Deepest detected project directory containing ``file``, or ``None``.
+
+    ``FrameworkDetection.root`` is the directory *name* for the scan root itself,
+    never ``"."``, so matching goes through :func:`resolve_project_dir` rather
+    than string prefixes. Returns an absolute directory — callers that need the
+    envelope form (``"."`` for the scan root) must map it themselves.
+    """
+    resolved = Path(file).resolve()
+    root = Path(scan_root).resolve()
+    best: Path | None = None
+    for detection in detections:
+        directory = resolve_project_dir(root, detection.root).resolve()
+        if not resolved.is_relative_to(directory):
+            continue
+        if best is None or len(directory.parts) > len(best.parts):
+            best = directory
+    return best
 
 
 def iter_files(root: Path, *, extra_skip: Iterable[str] = ()) -> Iterator[Path]:

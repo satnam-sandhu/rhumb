@@ -16,6 +16,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+#: Resolution order for a relative module specifier with no suffix.
+SOURCE_EXTENSIONS: tuple[str, ...] = (".tsx", ".ts", ".jsx", ".js", ".mjs", ".cjs")
+
 
 @dataclass
 class JsParseResult:
@@ -45,6 +48,15 @@ def parse_js_ts(path: Path, source: str | None = None) -> JsParseResult:
     path = Path(path)
     try:
         text = source if source is not None else path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        # A vendored latin-1 file must not abort a whole scan. Non-UTF-8 source
+        # is a coverage fact, not a crash.
+        return JsParseResult(
+            path=path,
+            backend="tree_sitter",
+            ok=False,
+            detail=f"decode failed: {exc}",
+        )
     except OSError as exc:
         return JsParseResult(
             path=path,
@@ -152,6 +164,207 @@ def extract_imports(result: JsParseResult) -> dict[str, str]:
 
 
 @dataclass(frozen=True)
+class ImportBinding:
+    """One local name imported from a module.
+
+    ``extract_imports()`` collapses ``import { capture as phCapture }`` to
+    ``{"phCapture": "posthog-js"}``, which loses the exported name a cross-file
+    lookup needs. This keeps it.
+    """
+
+    module: str
+    imported: str  # "default" | "*" | the exported name
+    kind: str  # "default" | "named" | "namespace"
+
+
+def extract_import_bindings(result: JsParseResult) -> dict[str, ImportBinding]:
+    """Map local binding name → ``ImportBinding`` (module, imported, kind)."""
+    if not result.ok or result.root is None:
+        return {}
+
+    source_bytes = result.source_bytes
+    bindings: dict[str, ImportBinding] = {}
+
+    def walk(node: Any) -> None:
+        if node.type == "import_statement":
+            module = None
+            for child in node.children:
+                if child.type == "string":
+                    module = string_literal_value(source_bytes, child)
+            if not module:
+                return
+            for child in node.children:
+                if child.type != "import_clause":
+                    continue
+                _collect_bindings(source_bytes, child, module, bindings)
+            return
+        for child in node.children:
+            walk(child)
+
+    walk(result.root)
+    return bindings
+
+
+def _collect_bindings(
+    source_bytes: bytes,
+    clause: Any,
+    module: str,
+    bindings: dict[str, ImportBinding],
+) -> None:
+    for child in clause.children:
+        if child.type == "identifier":
+            bindings[node_text(source_bytes, child)] = ImportBinding(
+                module=module, imported="default", kind="default"
+            )
+        elif child.type == "named_imports":
+            for spec in child.children:
+                if spec.type != "import_specifier":
+                    continue
+                names = [c for c in spec.children if c.type == "identifier"]
+                if not names:
+                    continue
+                imported = node_text(source_bytes, names[0])
+                local = node_text(source_bytes, names[-1])
+                bindings[local] = ImportBinding(
+                    module=module, imported=imported, kind="named"
+                )
+        elif child.type == "namespace_import":
+            for ident in child.children:
+                if ident.type == "identifier":
+                    bindings[node_text(source_bytes, ident)] = ImportBinding(
+                        module=module, imported="*", kind="namespace"
+                    )
+
+
+def resolve_relative_module(
+    project_dir: Path, importer_file: Path, module: str
+) -> str | None:
+    """Resolve ``./x`` → project-relative POSIX path, or ``None``.
+
+    Deliberately never guesses a path for a file that does not exist: a guessed
+    page file would let a caller claim ``high`` confidence for a link that points
+    at nothing. (``react_router`` keeps its own guess fallback for component
+    display; that behaviour is frozen by the ``--journey`` goldens.)
+    """
+    if not module.startswith("."):
+        return None
+    project_dir = Path(project_dir).resolve()
+    base = (project_dir / importer_file.parent / module).resolve()
+    candidates = [base] if base.suffix else [base.with_suffix(ext) for ext in SOURCE_EXTENSIONS]
+    if not base.suffix:
+        candidates.extend(base / f"index{ext}" for ext in SOURCE_EXTENSIONS)
+    for candidate in candidates:
+        if candidate.is_file():
+            try:
+                return candidate.relative_to(project_dir).as_posix()
+            except ValueError:
+                return None
+    return None
+
+
+@dataclass(frozen=True)
+class ExportSpecifier:
+    """``export { X as Y } from "./mod"`` / ``export * from "./mod"``."""
+
+    module: str
+    imported: str  # exported name in ``module``; "*" for a star re-export
+
+
+def find_export_specifier_source(parsed: JsParseResult, name: str) -> ExportSpecifier | None:
+    """Find a barrel re-export that supplies ``name`` (one hop, no recursion)."""
+    if not parsed.ok or parsed.root is None:
+        return None
+    source_bytes = parsed.source_bytes
+    found: ExportSpecifier | None = None
+
+    def walk(node: Any) -> None:
+        nonlocal found
+        if found is not None:
+            return
+        if node.type == "export_statement":
+            module = None
+            for child in node.children:
+                if child.type == "string":
+                    module = string_literal_value(source_bytes, child)
+            if module:
+                for child in node.children:
+                    if child.type == "export_clause":
+                        for spec in child.children:
+                            if spec.type != "export_specifier":
+                                continue
+                            names = [c for c in spec.children if c.type == "identifier"]
+                            if not names:
+                                continue
+                            local = node_text(source_bytes, names[0])
+                            exported = node_text(source_bytes, names[-1])
+                            if name in {local, exported}:
+                                found = ExportSpecifier(module=module, imported=local)
+                                return
+                    if child.type == "*":
+                        found = ExportSpecifier(module=module, imported="*")
+                        return
+        for child in node.children:
+            walk(child)
+
+    walk(parsed.root)
+    return found
+
+
+def same_file_string_constants(parsed: JsParseResult) -> dict[str, str]:
+    """``const NAME = "literal"`` map for one file (first declaration wins)."""
+    if not parsed.ok or parsed.root is None:
+        return {}
+    source_bytes = parsed.source_bytes
+    constants: dict[str, str] = {}
+
+    def walk(node: Any) -> None:
+        if node.type == "variable_declarator":
+            name = None
+            init = None
+            for child in node.children:
+                if child.type == "identifier" and name is None:
+                    name = node_text(source_bytes, child)
+                elif child.type in {"=", "type_annotation"}:
+                    continue
+                elif name is not None and init is None:
+                    init = child
+            if name is not None and init is not None:
+                literal = string_literal_value(source_bytes, init)
+                if literal is not None:
+                    constants.setdefault(name, literal)
+            return
+        for child in node.children:
+            walk(child)
+
+    walk(parsed.root)
+    return constants
+
+
+def object_literal_properties(parsed: JsParseResult, init: Any) -> dict[str, str]:
+    """Static string properties of an object literal node (``{A: "a"}``)."""
+    if init is None or init.type != "object":
+        return {}
+    source_bytes = parsed.source_bytes
+    properties: dict[str, str] = {}
+    for child in init.children:
+        if child.type != "pair":
+            continue
+        key = None
+        value_node = None
+        for part in child.children:
+            if part.type in {"property_identifier", "string", "identifier"} and key is None:
+                key = string_literal_value(source_bytes, part) or node_text(source_bytes, part)
+            elif key is not None and value_node is None and part.type not in {":"}:
+                value_node = part
+        if key is None or value_node is None:
+            continue
+        literal = string_literal_value(source_bytes, value_node)
+        if literal is not None:
+            properties[key] = literal
+    return properties
+
+
+@dataclass(frozen=True)
 class MissPathResult:
     """Layer B lite — follow one import to its defining module (no full typecheck)."""
 
@@ -169,8 +382,13 @@ def follow_export(
     imports: dict[str, str],
     *,
     resolve_file: Any = None,
+    imported_name: str | None = None,
 ) -> MissPathResult:
     """Resolve ``local_name`` via import map → re-parse target → find export init node.
+
+    ``imported_name`` is the name the target module actually exports: for
+    ``import { EVENTS as E }`` the local name is ``E`` but the lookup must use
+    ``EVENTS``. It defaults to ``local_name`` so existing callers are unaffected.
 
     This is the hybrid miss-path (architecture option B) without a full ``tsc`` project
     typecheck. Callers pass ``resolve_file`` to map a module specifier to a relative path.
@@ -200,7 +418,7 @@ def follow_export(
             detail=parsed.detail or "parse failed",
         )
 
-    binding = find_exported_initializer(parsed, local_name)
+    binding = find_exported_initializer(parsed, imported_name or local_name)
     if binding is None:
         binding = find_exported_initializer(parsed, None, default=True)
 
@@ -267,7 +485,8 @@ def find_exported_initializer(
     return found
 
 
-def _find_local_initializer(parsed: JsParseResult, name: str) -> Any | None:
+def find_local_initializer(parsed: JsParseResult, name: str) -> Any | None:
+    """Initializer node of the first local ``const/let name = <node>`` in the file."""
     source_bytes = parsed.source_bytes
     found: Any | None = None
 
@@ -285,6 +504,10 @@ def _find_local_initializer(parsed: JsParseResult, name: str) -> Any | None:
 
     walk(parsed.root)
     return found
+
+
+#: Backwards-compatible private alias (existing internal call sites).
+_find_local_initializer = find_local_initializer
 
 
 def _declarator_init_for_name(source_bytes: bytes, node: Any, name: str) -> Any | None:

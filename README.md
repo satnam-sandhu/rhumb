@@ -101,7 +101,7 @@ rhumb ./my-app --instrument
 
 Stdout is only the JSON envelope when you use `--journey` (verbose detail goes to stderr).
 
-### Query mode (Wave 1: funnels)
+### Query mode (Wave 2: routes and events)
 
 ```bash
 # What leads to this route?
@@ -112,6 +112,13 @@ rhumb ./my-app --query "what leads to /checkout?" --format text
 
 # Skip the text parser
 rhumb ./my-app --target /checkout
+
+# What leads to this analytics event?
+rhumb ./my-app --event payment_completed
+rhumb ./my-app --query "what leads to payment_completed?"
+
+# Custom analytics wrapper
+rhumb ./my-app --query "paying" --event-call trackEvent --event-call analytics.track
 
 # Only count paths that start at a known route
 rhumb ./my-app --target /checkout --scope from --from /cart
@@ -124,18 +131,48 @@ Every query returns one envelope (`schema_version: "1"`) with
 `intent`, `answer`, `results[].data.funnels`, per-hop `evidence`, `capabilities`,
 `unresolved`, and `gaps`. `--format text` is a view over that same envelope.
 
-Two rules worth knowing:
+Event results carry every call site, every linked route (with the method that
+produced the link), and the same funnel paths a route result uses:
+
+```json
+{
+  "kind": "event",
+  "id": "event:.:payment_completed",
+  "data": {
+    "name": "payment_completed",
+    "callee": "posthog.capture",
+    "call_sites": [{ "source_file": "src/pages/Checkout.tsx", "source_line": 7, "detector": "posthog" }],
+    "links": [{ "route": "/checkout", "method": "page_file", "confidence": "high" }],
+    "funnels": { "/checkout": [{ "steps": ["/", "/cart", "/checkout"] }] }
+  }
+}
+```
+
+Supported detectors: PostHog, Segment, Firebase, plus repeatable `--event-call`.
+Names are resolved statically — literals, template strings, same-file constants,
+object properties, imported constants, and one-hop barrel re-exports (max two
+hops). Anything else is reported as `event_dynamic_name`; it is never guessed.
+
+Four rules worth knowing:
 
 - **Absence is labelled.** `no_path_in_graph` means the search was complete;
   `enumeration_truncated`, `entries_truncated`, and `no_path_within_max_depth`
   mean it was not. The CLI never says "unreachable" when the search was bounded.
+  Events use the same discipline: `event_not_found` only when the event scan was
+  complete, otherwise `event_not_found_incomplete`.
+- **Unlinked is not unreachable.** `event_unlinked` means no route explains the
+  capture, so journeys were not computed — it is never paired with a `no_path_*`
+  claim.
+- **Links carry method and confidence.** `page_file`, `layout`, or
+  `component_stem`; a shared layout links to every route that uses it.
 - **Caps are per project.** `--top-k` limits what is shown; `paths_available`
   reports how many were found. Neither silently drops an answer.
 
-Wave 1 does not extract analytics events, embed anything, or call a model.
-`--intent locate` (and the other non-funnel intents) return an envelope that
-reports the missing capability instead of guessing. The contract and its
-deliberate deviations from the planning docs live in
+Wave 2 does not embed anything or call a model, so "user paying" is an honest
+miss rather than a guess — semantic target resolution is Wave 3. `--intent locate`
+(and the other non-funnel intents) return an envelope that reports the missing
+capability instead of guessing. The contract and its deliberate deviations from
+the planning docs live in
 [`src/rhumb/query/schema/README.md`](./src/rhumb/query/schema/README.md).
 
 ---
@@ -179,9 +216,34 @@ for path in result["data"]["funnels"]["/checkout"]:
         for evidence in edge["evidence"]:
             print("  ", evidence["source_file"], evidence["source_line"])
 
-# Target parsed from text (rules only in Wave 1 — no model)
+# Target parsed from text (rules only — no model)
 payload = query_codebase("./my-app", "what leads to /checkout?")
 ```
+
+### Query: funnel from an event
+
+```python
+from rhumb import query_funnel, query_codebase
+
+# Target already known
+payload = query_funnel("./my-app", event="payment_completed")
+result = payload["results"][0]
+result["data"]["name"]             # "payment_completed"
+result["data"]["call_sites"]       # every capture site, with its detector
+result["data"]["links"]            # [{route, method, confidence}, ...]
+result["data"]["funnels"]          # {linked route: [path, ...]}
+
+# Custom wrapper callees
+payload = query_funnel("./my-app", event="paying", event_calls=("trackEvent",))
+
+# Event name parsed from text ("user paying" is Wave 3, not a guess)
+payload = query_codebase("./my-app", "what leads to payment_completed?")
+```
+
+An event can link to several routes (a layout, a shared component). Each linked
+route gets its own funnel, and `answer.path_count` is the sum. `event_unlinked`
+means no route explained the capture — Rhumb then does not claim anything about
+paths.
 
 `query_funnel` never prints and never raises for "no paths": absence is reported
 in `answer.path_count == 0` plus a typed `unresolved` reason. It raises

@@ -203,6 +203,9 @@ def test_capabilities_report_every_known_capability(react_app: Path) -> None:
 
     assert rows["journey_graph"]["status"] == "used"
     assert rows["journey_graph"]["required"] is True
-    for capability in ("event_graph", "semantic_search", "code_graph", "runtime_validation"):
+    for capability in ("semantic_search", "code_graph", "runtime_validation"):
         assert rows[capability]["status"] == "unavailable"
         assert rows[capability]["required"] is False
+    # Event graph exists in Wave 2 but a route target does not use it.
+    assert rows["event_graph"]["status"] == "skipped"
+    assert rows["event_graph"]["required"] is False

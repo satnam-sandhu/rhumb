@@ -80,6 +80,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Target route path (skips target extraction from --query text)",
     )
     query.add_argument(
+        "--event",
+        metavar="NAME",
+        default=None,
+        help="Target analytics event name (Wave 2)",
+    )
+    query.add_argument(
+        "--event-call",
+        dest="event_calls",
+        metavar="CALLEE",
+        action="append",
+        default=[],
+        help=(
+            "Custom analytics callee to treat as an event capture, e.g. trackEvent "
+            "or analytics.track (repeatable)"
+        ),
+    )
+    query.add_argument(
         "--scope",
         choices=["default", "from", "all_entries"],
         default=None,
@@ -137,10 +154,11 @@ def _is_query_mode(args: argparse.Namespace) -> bool:
             args.query,
             args.intent,
             args.target,
+            args.event,
             args.scope,
             args.from_route,
         )
-    )
+    ) or bool(args.event_calls)
 
 
 def _ensure_utf8_streams() -> None:
@@ -169,7 +187,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if query_mode and (args.journey or args.instrument):
         parser.error(
-            "--query/--intent/--target cannot be combined with --journey or --instrument"
+            "--query/--intent/--target/--event/--event-call cannot be combined with "
+            "--journey or --instrument"
         )
     if not query_mode and not args.journey and not args.instrument:
         parser.error("Specify at least one mode: --journey, --instrument, or --query")
@@ -204,10 +223,19 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run_query(args: argparse.Namespace, project_path: Path) -> int:
     intent = args.intent or "funnel"
-    if args.query is None and args.target is None and intent == "funnel":
-        raise ValueError(
-            "query mode needs --query TEXT or --target ROUTE"
-        )
+    if args.target is not None and args.event is not None:
+        raise ValueError("pass --target ROUTE or --event NAME, not both")
+    if (
+        args.query is None
+        and args.target is None
+        and args.event is None
+        and intent == "funnel"
+    ):
+        if args.event_calls:
+            raise ValueError(
+                "--event-call needs a question to answer: pass --query TEXT or --event NAME"
+            )
+        raise ValueError("query mode needs --query TEXT or --target ROUTE or --event NAME")
 
     started = time.perf_counter()
     payload = query_codebase(
@@ -222,6 +250,8 @@ def _run_query(args: argparse.Namespace, project_path: Path) -> int:
         max_entries=args.max_entries,
         intent=args.intent,
         route=args.target,
+        event=args.event,
+        event_calls=tuple(args.event_calls),
     )
     elapsed_ms = (time.perf_counter() - started) * 1000
 
@@ -257,6 +287,21 @@ def _print_query_verbose(payload: dict, elapsed_ms: float) -> None:
         )
     for result in payload["results"]:
         data = result["data"]
+        if result["kind"] == "event":
+            print(
+                "  event {name}: sites={sites} links={links} "
+                "paths={count}/{available} truncated={truncated} depth_limited={depth}".format(
+                    name=data["name"],
+                    sites=len(data["call_sites"]),
+                    links=",".join(data["linked_routes"]) or "-",
+                    count=sum(len(paths) for paths in data["funnels"].values()),
+                    available=data["paths_available"],
+                    truncated="yes" if data["truncated"] else "no",
+                    depth="yes" if data["depth_limited"] else "no",
+                ),
+                file=sys.stderr,
+            )
+            continue
         print(
             "  {route}: paths={count}/{available} truncated={truncated} "
             "depth_limited={depth}".format(

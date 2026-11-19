@@ -155,8 +155,210 @@ def write_expo_app(tmp: Path) -> Path:
     return app
 
 
+def write_events_app(tmp: Path) -> Path:
+    """React Router app with PostHog/Segment/Firebase captures and every ladder rung.
+
+    Expected extraction:
+      layout_viewed      → layout  → all routes under AppLayout
+      cart_cta_clicked   → page    → /            (named Segment import + const)
+      cart_viewed        → page    → /cart        (imported object property)
+      payment_completed  → page    → /checkout    (barrel alias + object property)
+      purchase_completed → page    → /checkout    (Firebase two-argument form)
+      signin_viewed      → page    → /signin
+      app_started        → no link (shared wrapper file)
+      dynamic name in Orders → unresolved, never a result
+      local `track()` with no Segment import → not an event at all
+    """
+    app = tmp / "app"
+    _write(
+        app,
+        "package.json",
+        (
+            '{"name":"events-shop","dependencies":{'
+            '"react-router":"7.1.5","react":"18.3.1","posthog-js":"1.200.0",'
+            '"@segment/analytics-next":"1.72.0","firebase":"10.13.0"}}\n'
+        ),
+    )
+    _write(
+        app,
+        "src/lib/events.ts",
+        'export const CART_CTA = "cart_cta_clicked";\n'
+        "export const EVENTS = {\n"
+        '  CART_VIEWED: "cart_viewed",\n'
+        '  PAYMENT_COMPLETED: "payment_completed",\n'
+        "};\n",
+    )
+    _write(app, "src/lib/barrel.ts", 'export { EVENTS } from "./events";\n')
+    _write(
+        app,
+        "src/lib/analytics.ts",
+        'import posthog from "posthog-js";\n'
+        'posthog.capture("app_started");\n',
+    )
+    _write(
+        app,
+        "src/lib/local.ts",
+        "function track(name: string) {\n  return name;\n}\n"
+        'track("not_an_event");\n',
+    )
+    _write(
+        app,
+        "src/App.tsx",
+        """import { BrowserRouter, Route, Routes } from "react-router";
+import AppLayout from "./layout/AppLayout";
+import Home from "./pages/Home";
+import Cart from "./pages/Cart";
+import Checkout from "./pages/Checkout";
+import Orders from "./pages/Orders";
+import SignIn from "./pages/SignIn";
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route element={<AppLayout />}>
+          <Route index path="/" element={<Home />} />
+          <Route path="/cart" element={<Cart />} />
+          <Route path="/checkout" element={<Checkout />} />
+          <Route path="/orders" element={<Orders />} />
+        </Route>
+        <Route path="/signin" element={<SignIn />} />
+      </Routes>
+    </BrowserRouter>
+  );
+}
+""",
+    )
+    _write(
+        app,
+        "src/layout/AppLayout.tsx",
+        'import posthog from "posthog-js";\n'
+        "export default function AppLayout() {\n"
+        '  posthog.capture("layout_viewed");\n'
+        "  return <div />;\n"
+        "}\n",
+    )
+    _write(
+        app,
+        "src/pages/Home.tsx",
+        'import { Link } from "react-router";\n'
+        'import { track } from "@segment/analytics-next";\n'
+        'import { CART_CTA } from "../lib/events";\n'
+        "export default function Home() {\n"
+        "  track(CART_CTA);\n"
+        '  return <Link to="/cart">Cart</Link>;\n'
+        "}\n",
+    )
+    _write(
+        app,
+        "src/pages/Cart.tsx",
+        'import { Link } from "react-router";\n'
+        'import posthog from "posthog-js";\n'
+        'import { EVENTS } from "../lib/events";\n'
+        "export default function Cart() {\n"
+        "  posthog.capture(EVENTS.CART_VIEWED);\n"
+        "  return (<div><Link to=\"/\">Home</Link><Link to=\"/checkout\">Checkout</Link></div>);\n"
+        "}\n",
+    )
+    _write(
+        app,
+        "src/pages/Checkout.tsx",
+        'import posthog from "posthog-js";\n'
+        'import { logEvent } from "firebase/analytics";\n'
+        'import { EVENTS as E } from "../lib/barrel";\n'
+        "export default function Checkout() {\n"
+        "  posthog.capture(E.PAYMENT_COMPLETED);\n"
+        '  logEvent(analytics, "purchase_completed");\n'
+        "  return <div>done</div>;\n"
+        "}\n",
+    )
+    _write(
+        app,
+        "src/pages/Orders.tsx",
+        'import posthog from "posthog-js";\n'
+        "export default function Orders({ orderName }: { orderName: string }) {\n"
+        "  posthog.capture(orderName);\n"
+        "  return <div>orders</div>;\n"
+        "}\n",
+    )
+    _write(
+        app,
+        "src/pages/SignIn.tsx",
+        'import posthog from "posthog-js";\n'
+        "export default function SignIn() {\n"
+        '  posthog.capture("signin_viewed");\n'
+        "  return <div>signin</div>;\n"
+        "}\n",
+    )
+    return app
+
+
+def write_events_monorepo(tmp: Path) -> Path:
+    """Two frontend packages plus one file outside every project.
+
+    ``apps/web`` owns ``web_started``; ``packages/ui`` owns ``ui_clicked``; a
+    capture in ``scripts/`` belongs to no project and must be reported
+    ``unassigned`` rather than attached to a neighbour.
+    """
+    root = tmp
+    _write(
+        root,
+        "apps/web/package.json",
+        '{"name":"web","dependencies":{"react-router":"7.1.5","react":"18.3.1","posthog-js":"1.200.0"}}\n',
+    )
+    _write(
+        root,
+        "apps/web/src/App.tsx",
+        'import { BrowserRouter, Route, Routes } from "react-router";\n'
+        "export default function App() {\n"
+        "  return (<BrowserRouter><Routes><Route path=\"/\" element={<div />} /></Routes></BrowserRouter>);\n"
+        "}\n",
+    )
+    _write(
+        root,
+        "apps/web/src/pages/Home.tsx",
+        'import posthog from "posthog-js";\n'
+        "export default function Home() {\n"
+        '  posthog.capture("web_started");\n'
+        "  return <div />;\n"
+        "}\n",
+    )
+    _write(
+        root,
+        "packages/ui/package.json",
+        '{"name":"ui","dependencies":{"react-router":"7.1.5","react":"18.3.1","posthog-js":"1.200.0"}}\n',
+    )
+    _write(
+        root,
+        "packages/ui/src/App.tsx",
+        'import { BrowserRouter, Route, Routes } from "react-router";\n'
+        "export default function App() {\n"
+        "  return (<BrowserRouter><Routes><Route path=\"/ui\" element={<div />} /></Routes></BrowserRouter>);\n"
+        "}\n",
+    )
+    _write(
+        root,
+        "packages/ui/src/Button.tsx",
+        'import posthog from "posthog-js";\n'
+        "export function Button() {\n"
+        '  posthog.capture("ui_clicked");\n'
+        "  return <button />;\n"
+        "}\n",
+    )
+    _write(
+        root,
+        "scripts/track.ts",
+        'import posthog from "posthog-js";\n'
+        'posthog.capture("script_started");\n',
+    )
+    return root
+
+
 FIXTURES = {
     "react_router": write_react_app,
     "tanstack_router": write_tanstack_app,
     "expo_router": write_expo_app,
 }
+# Wave 2 event fixtures are imported by name instead of joining FIXTURES: the
+# golden and framework-coverage tests parametrize over this mapping and assume a
+# single project with a pinned `--journey` snapshot.

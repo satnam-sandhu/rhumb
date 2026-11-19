@@ -4,6 +4,50 @@
 
 ### Added
 
+- Event graph (Wave 2): `rhumb <path> --event payment_completed` answers "what
+  leads to this event?" from static source. Detectors for PostHog, Segment, and
+  Firebase, plus repeatable `--event-call CALLEE` for custom wrappers.
+- `src/rhumb/events.py`: `extract_events()` (PostHog/Segment/Firebase/custom
+  detection, import bindings, static name ladder, dedupe, coverage counters) and
+  `link_events()` (page file / layout / component stem, all candidates returned).
+- Event results in the universal envelope: `kind: "event"` with `call_sites[]`,
+  `links[]` (route + method + confidence), `linked_routes[]`, and the same
+  `pathObject` funnels a route uses. `answer.subject` is now a route-or-event
+  union; a route subject is byte-identical to Wave 1.
+- `query_funnel(path, route=None, *, event=...)` and
+  `query_codebase(..., event=..., event_calls=...)`.
+- `journeys/route_files.py`: one owner for file ↔ route mapping, including
+  `page_file_for_route()` (never returns a file that does not exist, never
+  treats a route config module as a page).
+- `journeys/parse_js.py`: `extract_import_bindings()`, `resolve_relative_module()`,
+  public `find_local_initializer()`, `same_file_string_constants()`,
+  `object_literal_properties()`, `find_export_specifier_source()`, and
+  `follow_export(..., imported_name=...)` so aliased imports resolve.
+- `framework.project_root_for_file()` implements the deepest-root assignment used
+  by event scanning.
+- `query/text.py`: one normalization function for token matching, reused by Wave 3.
+- `examples/events-shop/`: runnable demo app (no `npm install`) with the expected
+  answers documented.
+- `docs/wave-2-baseline.md`: measured event-scan cost per fixture.
+- Tests: `tests/test_events.py`, `tests/test_event_linking.py`,
+  `tests/test_query_event.py`, and `tests/test_query_contract_drift.py`.
+
+### Changed
+
+- `--query`/`--target` with no route token now treats the text as an event
+  target and returns an envelope (`event_not_found` or
+  `event_not_found_incomplete`) instead of exiting 1. `--fail-on-empty` still
+  exits 3 when nothing matched.
+- Route answers change in exactly three JSON paths: `results[].data.page_file`
+  is populated when derivation is provable, and
+  `capabilities[event_graph].status`/`.reason` report `skipped` /
+  "no event target in this query" instead of `unavailable`. The drift test
+  enforces this allowlist.
+- `parse_js` no longer raises on non-UTF-8 source; the file is reported as a
+  parse failure instead of aborting a scan.
+
+### Added (Wave 1)
+
 - Query mode (Wave 1): `rhumb <path> --query "what leads to /checkout?"` plus
   `--intent`, `--target`, `--scope {default,from,all_entries}`, `--from`,
   `--top-k`, `--max-depth`, `--max-paths`, `--max-paths-total`, `--max-entries`,

@@ -7,7 +7,7 @@ JSON.
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 ABSENCE_KINDS = {
     "target_not_found",
@@ -57,7 +57,7 @@ def render(payload: Mapping[str, Any]) -> str:
     lines.append(
         "Intent: {intent}   Target: {target}   Scope: {scope}".format(
             intent=payload.get("intent"),
-            target=answer["subject"]["route"],
+            target=answer["subject"].get("route") or answer["subject"].get("name") or "?",
             scope=filters.get("scope"),
         )
     )
@@ -65,6 +65,9 @@ def render(payload: Mapping[str, Any]) -> str:
     blocks = {block["root"]: block for block in payload.get("projects") or []}
 
     for result in payload.get("results") or []:
+        if result["kind"] == "event":
+            lines.extend(_render_event(result, blocks, unresolved, filters))
+            continue
         data = result["data"]
         root = result["project_root"]
         block = blocks.get(root, {})
@@ -87,41 +90,7 @@ def render(payload: Mapping[str, Any]) -> str:
             lines.append(_absence_line(root, result, unresolved, filters))
             continue
 
-        for index, path in enumerate(paths, start=1):
-            lines.append(
-                "{index}. {steps}   confidence={confidence}".format(
-                    index=index,
-                    steps=" → ".join(path["steps"]),
-                    confidence=path["confidence"],
-                )
-            )
-            for edge in path["edges"]:
-                suffix = "   [shared chrome]" if edge.get("shared_chrome") else ""
-                for evidence in edge["evidence"] or [{"source_file": "?", "source_line": 0, "kind": "?", "confidence": "low"}]:
-                    lines.append(
-                        "   edge {src} → {dst}  {file}:{line}  ({kind}, {confidence}){suffix}".format(
-                            src=edge["from"],
-                            dst=edge["to"],
-                            file=evidence["source_file"],
-                            line=evidence["source_line"],
-                            kind=evidence["kind"],
-                            confidence=evidence["confidence"],
-                            suffix=suffix,
-                        )
-                    )
-            entry = path["entry"]
-            target = path["target"]
-            lines.append(
-                "   entry {entry}   {entry_file}:{entry_line}   "
-                "target {target}   {target_file}:{target_line}".format(
-                    entry=entry["route"],
-                    entry_file=entry["source_file"],
-                    entry_line=entry["source_line"],
-                    target=target["route"],
-                    target_file=target["source_file"],
-                    target_line=target["source_line"],
-                )
-            )
+        lines.extend(_path_lines(paths))
 
         if data["depth_limited"]:
             lines.append(
@@ -132,6 +101,127 @@ def render(payload: Mapping[str, Any]) -> str:
     lines.append("")
     lines.append(FOOTER)
     return "\n".join(lines)
+
+
+def _render_event(
+    result: Mapping[str, Any],
+    blocks: Mapping[str, Mapping[str, Any]],
+    unresolved: list[Mapping[str, Any]],
+    filters: Mapping[str, Any],
+) -> list[str]:
+    data = result["data"]
+    root = result["project_root"]
+    block = blocks.get(root, {})
+    total_paths = sum(len(paths) for paths in data["funnels"].values())
+    lines = [
+        "",
+        "Project: {root} ({framework})   event={name}   capture={file}:{line}   "
+        "paths={returned}/{available}   truncated={truncated}".format(
+            root=root,
+            framework=result["framework"],
+            name=data["name"],
+            file=data["source_file"],
+            line=data["source_line"],
+            returned=total_paths,
+            available=data["paths_available"],
+            truncated="yes" if data["truncated"] else "no",
+        ),
+    ]
+    lines.append(
+        "   {callee}   detector={detector}   sites={sites}".format(
+            callee=data["callee"],
+            detector=data["call_sites"][0]["detector"],
+            sites=len(data["call_sites"]),
+        )
+    )
+    for link in data["links"]:
+        lines.append(
+            "   linked {route}   ({method}, {confidence})".format(
+                route=link["route"],
+                method=link["method"],
+                confidence=link["confidence"],
+            )
+        )
+
+    if not total_paths:
+        message = _event_absence_line(root, result, unresolved)
+        if message:
+            lines.append(message)
+        return lines
+
+    for route, paths in data["funnels"].items():
+        lines.append(f"   funnels for {route}")
+        lines.extend(_path_lines(paths, indent="      "))
+    if data["depth_limited"]:
+        lines.append(
+            f"   note: search hit max_depth={filters.get('max_depth')}; "
+            "longer paths may exist"
+        )
+    return lines
+
+
+def _path_lines(
+    paths: Sequence[Mapping[str, Any]],
+    *,
+    indent: str = "",
+) -> list[str]:
+    lines: list[str] = []
+    for index, path in enumerate(paths, start=1):
+        lines.append(
+            "{indent}{index}. {steps}   confidence={confidence}".format(
+                indent=indent,
+                index=index,
+                steps=" → ".join(path["steps"]),
+                confidence=path["confidence"],
+            )
+        )
+        for edge in path["edges"]:
+            suffix = "   [shared chrome]" if edge.get("shared_chrome") else ""
+            for evidence in edge["evidence"] or [
+                {"source_file": "?", "source_line": 0, "kind": "?", "confidence": "low"}
+            ]:
+                lines.append(
+                    "{indent}   edge {src} → {dst}  {file}:{line}  ({kind}, {confidence}){suffix}".format(
+                        indent=indent,
+                        src=edge["from"],
+                        dst=edge["to"],
+                        file=evidence["source_file"],
+                        line=evidence["source_line"],
+                        kind=evidence["kind"],
+                        confidence=evidence["confidence"],
+                        suffix=suffix,
+                    )
+                )
+        entry = path["entry"]
+        target = path["target"]
+        lines.append(
+            "{indent}   entry {entry}   {entry_file}:{entry_line}   "
+            "target {target}   {target_file}:{target_line}".format(
+                indent=indent,
+                entry=entry["route"],
+                entry_file=entry["source_file"],
+                entry_line=entry["source_line"],
+                target=target["route"],
+                target_file=target["source_file"],
+                target_line=target["source_line"],
+            )
+        )
+
+    return lines
+
+
+def _event_absence_line(
+    root: str,
+    result: Mapping[str, Any],
+    unresolved: list[Mapping[str, Any]],
+) -> str:
+    for row in unresolved:
+        if row.get("project_root") == root and row.get("kind") == "event_unlinked":
+            return "No funnel paths (event_unlinked). " + row["message"]
+    for row in unresolved:
+        if row.get("project_root") == root and row.get("kind") in ABSENCE_KINDS:
+            return f"No funnel paths ({row['kind']}). {row['message']}"
+    return "No funnel paths."
 
 
 def _absence_line(

@@ -15,6 +15,12 @@ from rhumb.journeys.parse_js import (
     parse_js_ts,
     string_literal_value,
 )
+# Re-exported for backwards compatibility: TanStack/Expo imported these from
+# this module before they moved to ``journeys.route_files``.
+from rhumb.journeys.route_files import (  # noqa: F401
+    build_file_route_index,
+    from_path_for_file,
+)
 from rhumb.journeys.types import (
     Confidence,
     JourneyGap,
@@ -768,28 +774,6 @@ def _resolve_module_path(project_dir: Path, source_file: Path, module: str) -> s
         return str(guess.relative_to(project_dir)).replace("\\", "/")
     except ValueError:
         return None
-
-
-def build_file_route_index(routes: list[RouteNode] | tuple[RouteNode, ...]) -> dict[str, list[str]]:
-    """Map source files (page component or layout) → route url_paths."""
-    index: dict[str, list[str]] = {}
-    for route in routes:
-        for key in (route.component, route.layout):
-            if not key:
-                continue
-            index.setdefault(key, []).append(route.url_path)
-    return index
-
-
-def from_path_for_file(source_file: str, file_routes: dict[str, list[str]]) -> str | None:
-    """Single owning route for a file; None if shared layout / unknown."""
-    paths = file_routes.get(source_file)
-    if not paths:
-        return None
-    unique = list(dict.fromkeys(paths))
-    if len(unique) == 1:
-        return unique[0]
-    return None
 
 
 def iter_nav_candidate_files(project_dir: Path) -> list[Path]:

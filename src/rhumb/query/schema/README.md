@@ -22,15 +22,19 @@ If a later wave changes the contract, change the schema and record it here.
 
 ## Vocabulary
 
-| Field | Values in Wave 1 |
+| Field | Values in Wave 2 |
 |---|---|
 | `backend` | `journey_graph` (later: `lexical`, `model2vec+lexical`) |
 | `intent` | `funnel` (recognised but unavailable: `locate`, `architecture`, `impact`, `runtime`) |
 | `capabilities[].status` | `used`, `skipped`, `unavailable`, `failed` |
 | `capabilities[].id` | `journey_graph`, `event_graph`, `semantic_search`, `code_graph`, `runtime_validation` |
-| `unresolved[].kind` | `target_not_found`, `ambiguous_target`, `no_inbound_edges`, `entries_truncated`, `enumeration_truncated`, `no_path_within_max_depth`, `no_path_in_graph`, `missing_edge_evidence`, `framework_not_registered`, `capability` |
-| `evidence[].analyzer` | `journey_graph` |
-| `evidence[].method` | `route_definition`, `nav_edge:link`, `nav_edge:navigate`, `nav_edge:nav_config`, `nav_edge:redirect`, `nav_edge:filesystem` |
+| `results[].kind` | `route`, `event` (later: `journey`, `file`, `gap`, `framework`) |
+| `unresolved[].kind` | `target_not_found`, `ambiguous_target`, `no_inbound_edges`, `entries_truncated`, `enumeration_truncated`, `no_path_within_max_depth`, `no_path_in_graph`, `missing_edge_evidence`, `framework_not_registered`, `capability`, `event_not_found`, `event_not_found_incomplete`, `event_unlinked`, `event_scan_incomplete`, `unassigned` |
+| `evidence[].analyzer` | `journey_graph`, `event_graph` |
+| `evidence[].method` | `route_definition`, `nav_edge:<kind>`, `event_capture:<detector>`, `event_link:<method>` |
+| `data.links[].method` | `page_file`, `layout`, `component_stem` |
+| `data.call_sites[].detector` | `posthog`, `segment`, `firebase`, `custom` |
+| `filters.event_calls` | optional; present only when non-empty |
 
 ## Recorded deviations from the planning docs
 
@@ -70,6 +74,54 @@ If a later wave changes the contract, change the schema and record it here.
     candidate would make `answer.subject` ambiguous, which the envelope cannot
     express.
 
+## Wave 2 deviations (event graph)
+
+11. **Event results are a first-class kind, not route results with extra keys.**
+    `results[].kind = "event"` with a closed `eventData` def. `data.links[]`
+    (`{route, method, confidence}`) replaces the single `link_method` /
+    `link_confidence` from semantic-plan §9.3: one event can be linked by
+    `page_file` to one route and by `component_stem` to another, which a single
+    value cannot express. `linked_routes[]` is kept as a derived convenience.
+12. **One event result per `(project, name)`**, carrying every call site in
+    `data.call_sites[]`, with a stable id `event:{project_root}:{name}`. The
+    planning docs show a per-call-site id; a stable id survives a new call site
+    being added earlier in the file. Per-site identity is still available.
+13. **`answer.subject` is a union**: `{kind:"route", route}` (byte-identical to
+    Wave 1) or `{kind:"event", name, project_root, linked_routes}`. With the same
+    event name in two projects there is one result per project; the subject names
+    the first project by sorted root, and `answer.project_roots` lists all.
+14. **`capabilities[].event_graph` reports `used` / `skipped`**, never
+    `unavailable`, from Wave 2 on: availability is per build, usage is per query.
+    A route-only query therefore says `skipped` with reason
+    `"no event target in this query"`. This, plus `results[].data.page_file`
+    becoming non-null when derivable, are the **only** route-answer changes in
+    Wave 2, and `tests/test_query_contract_drift.py` enforces that.
+15. **`filters.event_calls` is optional**, absent (not null) when empty. Adding
+    it to `filters.required` would be breaking under this file's own policy, so
+    it is not required.
+16. **Absence is a coverage claim, not a name claim.** `event_not_found` is only
+    emitted when the scan was complete. If any file was oversize, unsupported
+    (`.vue`/`.svelte`), unparsable, unassigned to a project, or produced a
+    dynamic name, the row is `event_not_found_incomplete` instead. Those gaps are
+    also disclosed with `event_scan_incomplete` / `unassigned` rows even when the
+    query does answer.
+17. **`event_unlinked` is not path absence.** When an event resolves but no route
+    is linked, no `no_path_*` row is emitted: journeys were never computed. The
+    `cross_package` kind from semantic-plan §9.4 is **not emitted in Wave 2** —
+    without a cross-project import graph it cannot be observed honestly, so an
+    out-of-project candidate surfaces as `event_unlinked` with a note. It is
+    reserved for Wave 6.
+18. **Custom detectors are a documented, reported input.** `--event-call` is
+    exact-callee matching with no module requirement; the effective set appears
+    in `filters.event_calls` so an answer is reproducible from its envelope.
+19. **Firebase supports both call shapes**: `logEvent("name", params)` (arg 0)
+    and `logEvent(analytics, "name", params)` (arg 1 when arg 0 is not a string).
+    The planning docs only describe arg 0, which misses the common form.
+20. **Name resolution confidence is per evidence row.** A literal or same-file
+    constant is `high`; an imported constant, a barrel re-export, or a renamed
+    bare import is `medium`. The link confidence is separate and reflects the
+    linking method (a page file that exists on disk is `high`).
+
 ## Semantics worth knowing
 
 ### Caps and truncation
@@ -97,6 +149,30 @@ no_path_in_graph          fully searched -> absence provable in the model
 
 Only `no_path_in_graph` may be read as "there is no path". The text renderer
 never prints "unreachable" for the bounded or unproven cases.
+
+### Events
+
+- `data.funnels` is keyed by *linked route*, so a layout event has several keys.
+  Each value is the same `pathObject` list a route result uses — never a second
+  path representation.
+- `answer.path_count` / `paths_available` are summed across linked routes, and
+  `truncated` / `depth_limited` are OR-ed. `answer.confidence` is the weakest
+  across routes.
+- `event_unlinked` means the event exists but no route explains it. Do not read a
+  zero `path_count` as "no inbound paths" unless a `no_path_*` row is also
+  present.
+- A linked route that has no inbound path still emits that route's own absence
+  kind, with the route named in the message, so the per-route reason is never
+  lost in the merge.
+
+### Coverage
+
+Event scanning reports what it could not see: `skipped_unsupported`
+(`.vue`/`.svelte`), `skipped_over_size` (> 512 KB), `parse_failures` (including
+non-UTF-8 source), `dynamic_names`, and files outside every detected project.
+Any of those makes the scan incomplete, which changes `event_not_found` into
+`event_not_found_incomplete`. This is the same rule as `no_path_in_graph`: only
+a complete search may be phrased as absence.
 
 ### Evidence
 
@@ -126,5 +202,10 @@ that flag before believing the first step of a path is page-specific.
   fallback.
 - New result kinds extend `counts` and `unresolved[].kind`; they do not add a
   second envelope shape.
+- Every event result must reuse `pathObject` for paths and `test_query_event.py`
+  asserts an event's funnel equals the same route's funnel. Do not introduce an
+  event-specific path shape.
+- Linking must return *all* candidates (a shared layout links to all of its
+  routes). A single owning route is only correct when the evidence proves it.
 - `score` / `relevance` become non-null in Wave 3; ordering then puts `score`
   first, as semantic-plan §9.5 specifies.

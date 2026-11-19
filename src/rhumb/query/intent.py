@@ -3,6 +3,11 @@
 Everything here is pure: text and a route table go in, a resolution comes out.
 Ambiguity is returned as *all* candidates plus an explicit flag, never silently
 collapsed to one route.
+
+Wave 2 adds event targets. Resolution is lexical but not fuzzy: exact, then
+case-insensitive-exact, then a normalized token match (``paymentCompleted`` ↔
+``payment completed``). There is no similarity threshold here — a typo is a miss,
+and the caller reports the miss with its coverage caveat.
 """
 
 from __future__ import annotations
@@ -12,6 +17,7 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from rhumb.journeys.types import RouteNode
+from rhumb.query.text import normalize_tokens
 
 #: A route-ish token in free text: starts with ``/`` after a word boundary.
 #: ``$`` is included because TanStack Router uses ``/project/$projectId``.
@@ -206,3 +212,98 @@ def resolve_target(
         matches=tuple(matches),
         ambiguous=tuple(ambiguous),
     )
+
+
+# --- event targets (Wave 2) ----------------------------------------------
+
+
+@dataclass(frozen=True)
+class EventNames:
+    """Known event names for one project, keyed by an opaque caller string."""
+
+    project: str
+    names: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class EventTargetMatch:
+    project: str
+    name: str
+    method: str  # "exact" | "casefold" | "normalized"
+
+
+@dataclass(frozen=True)
+class EventAmbiguity:
+    project: str
+    candidates: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class EventTargetResolution:
+    target: str
+    matches: tuple[EventTargetMatch, ...]
+    ambiguous: tuple[EventAmbiguity, ...]
+
+
+def resolve_event_target(
+    target: str,
+    projects: Sequence[EventNames],
+) -> EventTargetResolution:
+    """Match one event name (or a phrase containing it) against each project.
+
+    ``exact`` beats ``casefold`` beats ``normalized``. Within a rung, more than
+    one distinct name is reported as ambiguous instead of picking one.
+    """
+    raw = target.strip()
+    query_tokens = normalize_tokens(raw)
+    matches: list[EventTargetMatch] = []
+    ambiguous: list[EventAmbiguity] = []
+
+    for project in projects:
+        names = tuple(sorted(project.names))
+        if not names:
+            continue
+
+        if raw in names:
+            matches.append(EventTargetMatch(project.project, raw, "exact"))
+            continue
+
+        folded = raw.casefold()
+        folded_hits = [name for name in names if name.casefold() == folded]
+        if len(folded_hits) == 1:
+            matches.append(EventTargetMatch(project.project, folded_hits[0], "casefold"))
+            continue
+        if len(folded_hits) > 1:
+            ambiguous.append(EventAmbiguity(project.project, tuple(folded_hits)))
+            continue
+
+        hits = [
+            name
+            for name in names
+            if query_tokens and _is_contiguous_subsequence(normalize_tokens(name), query_tokens)
+        ]
+        if not hits:
+            continue
+        longest = max(len(normalize_tokens(name)) for name in hits)
+        winners = [name for name in hits if len(normalize_tokens(name)) == longest]
+        if len(winners) == 1:
+            matches.append(EventTargetMatch(project.project, winners[0], "normalized"))
+        else:
+            ambiguous.append(EventAmbiguity(project.project, tuple(sorted(winners))))
+
+    return EventTargetResolution(
+        target=raw,
+        matches=tuple(matches),
+        ambiguous=tuple(ambiguous),
+    )
+
+
+def _is_contiguous_subsequence(needle: tuple[str, ...], haystack: tuple[str, ...]) -> bool:
+    """True when ``needle`` appears as adjacent tokens inside ``haystack``."""
+    if not needle or len(needle) > len(haystack):
+        return False
+    span = len(needle)
+    for start in range(0, len(haystack) - span + 1):
+        if haystack[start : start + span] == needle:
+            return True
+    return False

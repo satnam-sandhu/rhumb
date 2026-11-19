@@ -141,12 +141,26 @@ def test_invalid_top_k_exits_one(react_app: Path, capsys: pytest.CaptureFixture[
     assert "top_k must be >= 1" in capsys.readouterr().err
 
 
-def test_query_without_route_target_exits_one(
+def test_query_without_route_target_answers_with_event_envelope(
     react_app: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main([str(react_app), "--query", "user paying"]) == 1
+    """Wave 2: no route token means an event target, not a usage error.
 
-    assert "no route target found in the query" in capsys.readouterr().err
+    The envelope carries `event_not_found`; exit stays 0 unless the caller asked
+    for `--fail-on-empty`, because "nothing matched" is an answer, not a failure.
+    """
+    assert main([str(react_app), "--query", "user paying"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["results"] == []
+    assert payload["unresolved"][0]["kind"] == "event_not_found"
+
+
+def test_fail_on_empty_exits_three_for_missing_event(
+    react_app: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([str(react_app), "--query", "nope_nope", "--fail-on-empty"]) == 3
+    capsys.readouterr()
 
 
 def test_verbose_query_keeps_stdout_json(

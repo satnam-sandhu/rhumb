@@ -16,6 +16,9 @@ uv run rhumb ./path/to/app --journey                 # JSON on stdout
 uv run rhumb ./path/to/app --journey -v              # detail on stderr
 uv run rhumb ./path/to/app --query "what leads to /checkout?"
 uv run rhumb ./path/to/app --query "what leads to /checkout?" --format text
+uv run rhumb ./path/to/app --event payment_completed
+uv run rhumb ./path/to/app --query "what leads to payment_completed?"
+uv run rhumb ./path/to/app --query "paying" --event-call trackEvent
 ```
 
 Only pytest is wired up. There is no committed ruff/mypy/lint config; do not
@@ -28,10 +31,17 @@ config — do not rename it.
 
 - `src/rhumb/journey.py` (singular) is orchestration/API for `--journey`, **not**
   a framework plugin. Plugins live in `src/rhumb/journeys/` (plural).
-- `src/rhumb/query/` is the query layer: `funnels.py` (scopes, caps, absence),
-  `intent.py` (text → intent/target, pure), `envelope.py` (shaping/ordering only),
+- `src/rhumb/query/` is the query layer: `funnels.py` (scopes, caps, absence,
+  route *and* event targets), `intent.py` (text → intent/target, pure),
+  `text.py` (normalization, pure), `envelope.py` (shaping/ordering only),
   `render.py` (envelope → text only), `schema/` (the frozen contract).
   `query/` must never import `cli/` and must never print.
+- `src/rhumb/events.py` is the event graph: detector table, static name ladder,
+  coverage counters, and event → route linking. It is envelope-agnostic — it
+  returns absolute project directories and project-relative POSIX files, and the
+  query layer maps them (`envelope.project_root_for`). It must not enumerate
+  paths; event funnels reuse `query/funnels.py::_funnel_for_route` per linked
+  route so there is one path assembler.
 - Add a framework: new module in `journeys/` implementing
   `JourneyExtractor.extract() -> JourneyGraph`, one entry in `EXTRACTORS`
   (`journeys/registry.py`), and detection rules in `framework.py`.
@@ -40,7 +50,13 @@ config — do not rename it.
   framework. `journeys/types.py` is the shared contract.
 - `journeys/parse_js.py` is the single JS/TS parser entry (tree-sitter; the
   TypeScript binder is a miss-path, not the default). Vue/Svelte SFC parsing
-  belongs in their plugins, not here.
+  belongs in their plugins, not here. Cross-file symbol work (`import` bindings,
+  `resolve_relative_module`, barrel re-exports) lives here too; it never guesses
+  a path for a file that does not exist.
+- `journeys/route_files.py` owns file ↔ route mapping (`build_file_route_index`,
+  `from_path_for_file`, `page_file_for_route`). Plugins and the event linker both
+  use it; do not add another mapper, and never return a page file that is not on
+  disk (a route *config* module is never a page).
 - `framework.py` scans every `package.json` (monorepo-aware) and returns the
   first matching framework in its priority order. `SKIP_DIRS` there also
   controls source scanning in `analysis.py`.
@@ -58,6 +74,23 @@ config — do not rename it.
   reason that means the search was complete; `entries_truncated`,
   `enumeration_truncated`, and `no_path_within_max_depth` mean it was not. Caps
   and `top_k` are per project, and `paths_available` prevents silent omission.
+  The same rule governs events: `event_not_found` only when coverage is complete,
+  otherwise `event_not_found_incomplete`. `event_unlinked` is *not* an absence
+  claim — journeys were never computed — so it must never be accompanied by a
+  `no_path_*` row.
+- Event names are resolved by a fixed ladder (literal → template → same-file
+  const → same-file object property → imported const → barrel ≤ 2 hops →
+  dynamic). A miss is `event_dynamic_name`, never a guessed name, and a detector
+  only fires when its SDK module is imported in that file (`--event-call` is the
+  explicit exception).
+- Event → route linking returns *all* candidates: a shared layout links to every
+  route using it, and a shared component is never collapsed to one route.
+  `page_file` must be a file that exists; stem matching is a *link* method, not a
+  page file.
+- Wave 2 changes exactly three route-answer JSON paths (`data.page_file`,
+  `capabilities[event_graph].status`, `.reason`). `tests/test_query_contract_drift.py`
+  enforces that allowlist; extend it and `schema/README.md` together, never
+  silently.
 - `paths.py` owns adjacency/enumeration semantics. `query/funnels.py` calls
   `build_graph_index` + `enumerate_paths`; it must not fork DFS or shared-chrome
   attribution. `--journey` output is pinned by `tests/golden/journey/`.
@@ -71,11 +104,17 @@ config — do not rename it.
   detected but have no registered extractor; `extract_journeys` silently skips
   them while `-v` reports "not registered". Don't assume detection implies
   extraction.
-- `--instrument` (PostHog) is an unimplemented stub; `run_instrument` only
-  prints a message.
+- `--instrument` (PostHog) remains an unimplemented stub; `run_instrument` only
+  prints a message. Event extraction does **not** go through it — it lives in
+  `src/rhumb/events.py`.
 - `examples/tanstack-kitchen-sink/journeys.json` is checked-in CLI output.
   Regenerate it via that directory's README (requires cloning the external
   TanStack router repo), not from a local fixture, and don't hand-edit it.
+- `examples/events-shop/` is the Wave 2 demo app (routes + PostHog/Segment/
+  Firebase captures). It needs no `npm install`; its README states the expected
+  answers. Event *test* fixtures still live inline in `tests/app_fixtures.py`
+  (`write_events_app`, `write_events_monorepo`) — they are deliberately not in
+  `FIXTURES`, which the golden and framework-coverage tests parametrize over.
 
 ## Frozen behavior (Wave 0)
 
@@ -87,8 +126,9 @@ fixture apps stay inline in `tests/app_fixtures.py` under pytest `tmp_path`.
   the `{"projects": …}` envelope without updating the goldens deliberately:
   `RHUMB_UPDATE_GOLDEN=1 uv run pytest tests/test_golden_journey.py`, then review
   the diff as a contract change.
-- Baseline extraction timings live in `docs/wave-0-baseline.md`; compare against
-  them before claiming a performance change.
+- Baseline extraction timings live in `docs/wave-0-baseline.md`; event-scan
+  timings live in `docs/wave-2-baseline.md`. Compare against them before claiming
+  a performance change. Route-only queries never run the event scan.
 
 ## Tests
 

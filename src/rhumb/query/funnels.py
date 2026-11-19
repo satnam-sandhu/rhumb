@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from rhumb.analysis import run_prerequisites
+from rhumb.events import EventScan, extract_events, link_events
 from rhumb.framework import resolve_project_dir
 from rhumb.journey import extract_journeys
 from rhumb.journeys.paths import (
@@ -26,13 +27,16 @@ from rhumb.journeys.paths import (
     enumerate_paths,
 )
 from rhumb.journeys.registry import get_extractor
+from rhumb.journeys.route_files import page_file_for_route
 from rhumb.journeys.types import JourneyGraph, NavEdge, RouteNode
 from rhumb.query import envelope as env
 from rhumb.query.intent import (
     IMPLEMENTED_INTENTS,
+    EventNames,
     ProjectRoutes,
     classify,
     normalize_target,
+    resolve_event_target,
     resolve_target,
 )
 
@@ -85,8 +89,10 @@ class _ProjectFunnel:
 
 def query_funnel(
     path: str | Path,
-    route: str,
+    route: str | None = None,
     *,
+    event: str | None = None,
+    event_calls: Sequence[str] = (),
     scope: str = "all_entries",
     from_route: str | None = None,
     top_k: int = 5,
@@ -95,14 +101,20 @@ def query_funnel(
     max_paths_total: int = 200,
     max_entries: int = 50,
 ) -> dict[str, Any]:
-    """Answer "what leads to ``route``?" for one target path.
+    """Answer "what leads to ``route`` (or ``event``)?".
 
-    Returns the universal envelope. Raises ``ValueError`` only for invalid
-    input (bad caps, unknown ``--from``), never for "no paths found".
+    Exactly one of ``route`` / ``event`` is required; ``route`` stays positional
+    so Wave 1 callers keep working. Returns the universal envelope. Raises
+    ``ValueError`` only for invalid input (bad caps, unknown ``--from``, missing
+    target), never for "no paths found".
     """
+    if (route is None) == (event is None):
+        raise ValueError("query_funnel needs exactly one of route= or event=")
     return _run(
         path=path,
         route=route,
+        event=event,
+        event_calls=_normalize_event_calls(event_calls),
         query=None,
         intent="funnel",
         intent_confidence=1.0,
@@ -131,11 +143,15 @@ def query_codebase(
     max_entries: int = 50,
     intent: str | None = None,
     route: str | None = None,
+    event: str | None = None,
+    event_calls: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Resolve an intent + target from text, then answer it.
 
-    ``route`` is an explicit target override for the CLI's ``--target``; it does
-    not add a second query grammar.
+    ``route`` / ``event`` are explicit target overrides for the CLI; they do not
+    add a second query grammar. Free text resolves a route token first, then an
+    event name — a query with neither still returns an envelope carrying an
+    ``event_not_found`` (or ``_incomplete``) row rather than raising.
     """
     resolution = classify(query, explicit_intent=intent, explicit_target=route)
     caps = Caps(
@@ -158,14 +174,26 @@ def query_codebase(
             caps=caps,
         )
 
-    if resolution.target is None:
-        raise ValueError(
-            "no route target found in the query; name a /route or pass --target ROUTE"
-        )
+    if event is not None and route is not None:
+        raise ValueError("pass --target ROUTE or --event NAME, not both")
+
+    target_route = resolution.target
+    target_event = event
+
+    if target_route is None and target_event is None:
+        if query is None:
+            raise ValueError(
+                "no route target found in the query; name a /route or pass --target ROUTE"
+            )
+        # No route token: treat the whole query as an event target. Resolution
+        # stays exact/casefold/normalized, so "user paying" is an honest miss.
+        target_event = query
 
     return _run(
         path=path,
-        route=resolution.target,
+        route=target_route if target_event is None else None,
+        event=target_event,
+        event_calls=_normalize_event_calls(event_calls),
         query=query,
         intent=resolution.intent,
         intent_confidence=resolution.confidence,
@@ -173,6 +201,11 @@ def query_codebase(
         from_route=from_route,
         caps=caps,
     )
+
+
+def _normalize_event_calls(event_calls: Sequence[str]) -> tuple[str, ...]:
+    """Sorted, de-duplicated custom callees; also what lands in ``filters``."""
+    return tuple(sorted({call.strip() for call in event_calls if call.strip()}))
 
 
 def _validate(*, scope: str, caps: Caps) -> None:
@@ -192,7 +225,9 @@ def _validate(*, scope: str, caps: Caps) -> None:
 def _run(
     *,
     path: str | Path,
-    route: str,
+    route: str | None,
+    event: str | None = None,
+    event_calls: Sequence[str] = (),
     query: str | None,
     intent: str,
     intent_confidence: float,
@@ -218,7 +253,7 @@ def _run(
         for graph in graphs
     ]
 
-    target = normalize_target(route)
+    target = normalize_target(route) if route is not None else None
     entry_from = normalize_target(from_route) if from_route else None
 
     if scope == "from" and entry_from is not None:
@@ -246,11 +281,6 @@ def _run(
             )
         )
 
-    resolution = resolve_target(
-        target,
-        [ProjectRoutes(model.root, model.graph.routes) for model in models],
-    )
-
     gaps = [
         {
             "project_root": model.root,
@@ -259,6 +289,32 @@ def _run(
         for model in models
         for gap_row in _gaps_for(model.graph)
     ]
+
+    if event is not None:
+        return _event_envelope(
+            context=context,
+            models=models,
+            plans=plans,
+            gaps=gaps,
+            unresolved=unresolved,
+            scan_root=scan_root,
+            event=event,
+            event_calls=event_calls,
+            query=query,
+            intent=intent,
+            intent_confidence=intent_confidence,
+            scope=scope,
+            from_route=entry_from,
+            caps=caps,
+        )
+
+    if target is None:
+        raise ValueError("no route target found; pass route= or event=")
+
+    resolution = resolve_target(
+        target,
+        [ProjectRoutes(model.root, model.graph.routes) for model in models],
+    )
 
     results: list[dict[str, Any]] = []
     project_funnels: list[tuple[_ProjectModel, _ProjectFunnel]] = []
@@ -283,6 +339,7 @@ def _run(
         plan = plan_by_root[model.root]
         funnel = _funnel_for_route(model=model, route=match.route, plan=plan, caps=caps)
         project_funnels.append((model, funnel))
+        page_file, _ = page_file_for_route(match.route, model.graph.project_root)
         results.append(
             env.route_result(
                 route=funnel.route,
@@ -293,6 +350,7 @@ def _run(
                 depth_limited=funnel.depth_limited,
                 paths_available=funnel.paths_available,
                 evidence=funnel.evidence,
+                page_file=page_file,
             )
         )
         unresolved.extend(_unresolved_for(funnel=funnel, plan=plan, caps=caps))
@@ -343,6 +401,293 @@ def _run(
             None
             if models
             else "no registered framework extractor produced a graph"
+        ),
+    )
+
+
+def _event_envelope(
+    *,
+    context,
+    models: Sequence[_ProjectModel],
+    plans: Sequence[EntryPlan],
+    gaps: Sequence[dict[str, Any]],
+    unresolved: list[dict[str, Any]],
+    scan_root: Path,
+    event: str,
+    event_calls: Sequence[str],
+    query: str | None,
+    intent: str,
+    intent_confidence: float,
+    scope: str,
+    from_route: str | None,
+    caps: Caps,
+) -> dict[str, Any]:
+    """Answer a funnel question whose target is an analytics event."""
+    scan: EventScan = extract_events(context, event_calls=event_calls)
+    plan_by_root = {model.root: plan for model, plan in zip(models, plans)}
+    model_by_root = {model.root: model for model in models}
+    index_by_root = {
+        env.project_root_for(index.project_root, scan_root): index
+        for index in scan.indexes
+    }
+
+    resolution = resolve_event_target(
+        event,
+        [
+            EventNames(
+                project=model.root,
+                names=(
+                    index_by_root[model.root].names()
+                    if model.root in index_by_root
+                    else ()
+                ),
+            )
+            for model in models
+        ],
+    )
+
+    results: list[dict[str, Any]] = []
+    answered: list[tuple[str, str, list[str], int, int, str, bool, bool]] = []
+
+    for ambiguous in resolution.ambiguous:
+        unresolved.append(
+            env.unresolved_row(
+                kind="ambiguous_target",
+                project_root=ambiguous.project,
+                message=(
+                    f"event {event} is ambiguous in this project; "
+                    "candidates: " + ", ".join(ambiguous.candidates)
+                ),
+                candidates=ambiguous.candidates,
+            )
+        )
+
+    for match in resolution.matches:
+        model = model_by_root[match.project]
+        index = index_by_root.get(match.project)
+        if index is None:
+            continue
+        plan = plan_by_root[match.project]
+        records = index.by_name(match.name)
+        if not records:
+            continue
+
+        links = link_events(index, model.graph).get((index.project_root, match.name), ())
+        if not links:
+            unresolved.append(
+                env.unresolved_row(
+                    kind="event_unlinked",
+                    project_root=match.project,
+                    message=(
+                        f"event {match.name} resolves at "
+                        f"{records[0].source_file}:{records[0].source_line} but no route "
+                        "is linked to its file; journey paths were not computed. "
+                        "Cross-package linking is out of scope."
+                    ),
+                    source_file=records[0].source_file,
+                    source_line=records[0].source_line,
+                )
+            )
+
+        funnels: dict[str, Any] = {}
+        evidence: list[dict[str, Any]] = []
+        path_count = 0
+        paths_available = 0
+        truncated = False
+        depth_limited = False
+        confidences: list[str] = []
+
+        for link in links:
+            route_node = model.routes_by_path.get(link.route)
+            if route_node is None:
+                continue
+            funnel = _funnel_for_route(model=model, route=route_node, plan=plan, caps=caps)
+            funnels[link.route] = funnel.funnels.get(link.route, [])
+            evidence.extend(funnel.evidence)
+            path_count += funnel.path_count
+            paths_available += funnel.paths_available
+            truncated = truncated or funnel.truncated
+            depth_limited = depth_limited or funnel.depth_limited
+            confidences.append(funnel.confidence)
+            for row in _unresolved_for(funnel=funnel, plan=plan, caps=caps):
+                row["message"] = f"{row['message']} (route {link.route})"
+                unresolved.append(row)
+            evidence.append(
+                env.evidence_row(
+                    source_file=records[0].source_file,
+                    source_line=records[0].source_line,
+                    method=f"event_link:{link.method}",
+                    confidence=link.confidence.value,
+                    analyzer=env.ANALYZER_EVENT_GRAPH,
+                )
+            )
+
+        call_sites = [
+            {
+                "source_file": record.source_file,
+                "source_line": record.source_line,
+                "callee": record.callee,
+                "detector": record.detector,
+            }
+            for record in records
+        ]
+        for record in records:
+            evidence.append(
+                env.evidence_row(
+                    source_file=record.source_file,
+                    source_line=record.source_line,
+                    method=f"event_capture:{record.detector}",
+                    confidence=record.confidence.value,
+                    analyzer=env.ANALYZER_EVENT_GRAPH,
+                )
+            )
+
+        results.append(
+            env.event_result(
+                name=match.name,
+                project_root=match.project,
+                framework=model.graph.framework,
+                call_sites=call_sites,
+                links=[
+                    {
+                        "route": link.route,
+                        "method": link.method,
+                        "confidence": link.confidence.value,
+                    }
+                    for link in links
+                ],
+                funnels=funnels,
+                truncated=truncated,
+                depth_limited=depth_limited,
+                paths_available=paths_available,
+                evidence=evidence,
+            )
+        )
+        answered.append(
+            (
+                match.project,
+                match.name,
+                [link.route for link in links],
+                path_count,
+                paths_available,
+                _weakest(confidences or ["low"]),
+                truncated,
+                depth_limited,
+            )
+        )
+
+    _coverage_rows(
+        scan,
+        unresolved,
+        {index.project_root: root for root, index in index_by_root.items()},
+    )
+
+    if not resolution.matches and not resolution.ambiguous:
+        unresolved.append(_event_not_found_row(scan, event))
+
+    answer_payload = None
+    if answered:
+        total_paths = sum(item[3] for item in answered)
+        total_available = sum(item[4] for item in answered)
+        first_project, first_name, first_links = answered[0][:3]
+        answer_payload = env.answer(
+            subject=env.event_subject(first_name, first_project, first_links),
+            project_roots=[item[0] for item in answered],
+            path_count=total_paths,
+            paths_available=total_available,
+            confidence=_weakest([item[5] for item in answered]),
+            truncated=any(item[6] for item in answered),
+            depth_limited=any(item[7] for item in answered),
+        )
+
+    projects = [
+        env.project_block(
+            framework=model.graph.framework,
+            root=model.root,
+            entries_considered=plan.considered,
+            total_entries=plan.total,
+            entry_routes=plan.routes,
+            truncated=plan.truncated,
+        )
+        for model, plan in zip(models, plans)
+    ]
+
+    return env.envelope(
+        query=query,
+        intent=intent,
+        intent_confidence=intent_confidence,
+        filters=env.filters_payload(
+            scope=scope,
+            from_route=from_route,
+            top_k=caps.top_k,
+            max_depth=caps.max_depth,
+            max_paths_per_entry=caps.max_paths_per_entry,
+            max_paths_total=caps.max_paths_total,
+            max_entries=caps.max_entries,
+            event_calls=event_calls,
+        ),
+        projects=projects,
+        answer_payload=answer_payload,
+        results=results,
+        unresolved=unresolved,
+        gaps=gaps,
+        journey_graph_status="used" if models else "unavailable",
+        journey_graph_reason=(
+            None if models else "no registered framework extractor produced a graph"
+        ),
+        event_graph_status="used",
+        event_graph_reason=None,
+        extra_required=("event_graph",),
+    )
+
+
+def _coverage_rows(
+    scan: EventScan,
+    unresolved: list[dict[str, Any]],
+    root_by_path: Mapping[Path, str],
+) -> None:
+    """Disclose scan gaps once per project, so no answer hides lost coverage."""
+    for index in scan.indexes:
+        reasons = index.coverage.reasons()
+        if not reasons:
+            continue
+        detail = ", ".join(f"{count} {reason}" for reason, count in reasons.items())
+        unresolved.append(
+            env.unresolved_row(
+                kind="event_scan_incomplete",
+                project_root=root_by_path.get(index.project_root),
+                message=(
+                    f"event scan coverage is incomplete ({detail}); "
+                    "an absent event name is not proof of absence"
+                ),
+            )
+        )
+    if scan.unassigned_files:
+        unresolved.append(
+            env.unresolved_row(
+                kind="unassigned",
+                project_root=None,
+                message=(
+                    f"{len(scan.unassigned_files)} source file(s) are outside every "
+                    "detected project and were not scanned for events"
+                ),
+            )
+        )
+
+
+def _event_not_found_row(scan: EventScan, event: str) -> dict[str, Any]:
+    if scan.complete:
+        return env.unresolved_row(
+            kind="event_not_found",
+            project_root=None,
+            message=f"no statically resolvable event named {event} in any project",
+        )
+    return env.unresolved_row(
+        kind="event_not_found_incomplete",
+        project_root=None,
+        message=(
+            f"no statically resolvable event named {event}; "
+            "the event scan was incomplete, so absence is unproven"
         ),
     )
 
@@ -735,7 +1080,7 @@ def _answer_payload(
     paths_available = sum(funnel.paths_available for _, funnel in project_funnels)
     confidence = _weakest([funnel.confidence for _, funnel in project_funnels])
     return env.answer(
-        route=target,
+        subject=env.route_subject(target),
         project_roots=[model.root for model, _ in project_funnels],
         path_count=path_count,
         paths_available=paths_available,
