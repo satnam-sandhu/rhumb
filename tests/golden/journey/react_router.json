@@ -1,0 +1,31 @@
+{
+  "projects": [
+    {
+      "framework": "react-router",
+      "root": "app",
+      "ends": {
+        "/cart": [
+          [
+            "/",
+            "/cart"
+          ]
+        ],
+        "/checkout": [
+          [
+            "/",
+            "/cart",
+            "/checkout"
+          ]
+        ]
+      },
+      "gaps": [
+        {
+          "message": "nav config path not in route tree: /legacy",
+          "confidence": "medium",
+          "source_file": "src/layout/Sidebar.tsx",
+          "source_line": 1
+        }
+      ]
+    }
+  ]
+}

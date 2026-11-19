@@ -1,0 +1,24 @@
+{
+  "projects": [
+    {
+      "framework": "expo-router",
+      "root": "app",
+      "ends": {
+        "/cart": [
+          [
+            "/",
+            "/cart"
+          ]
+        ],
+        "/checkout": [
+          [
+            "/",
+            "/cart",
+            "/checkout"
+          ]
+        ]
+      },
+      "gaps": []
+    }
+  ]
+}
