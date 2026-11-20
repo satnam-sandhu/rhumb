@@ -15,13 +15,19 @@ from rhumb.journeys.types import RouteNode
 SCHEMA_VERSION = "1"
 MODE_QUERY = "query"
 
-#: No retrieval in Wave 1: answers come from the extracted journey graph.
+#: Answers that come from the extracted journey graph, with no retrieval.
 BACKEND_JOURNEY_GRAPH = "journey_graph"
+#: Retrieval without the optional vector backend.
+BACKEND_LEXICAL = "lexical"
+#: Retrieval with static vectors fused with lexical scoring.
+BACKEND_MODEL2VEC = "model2vec+lexical"
 
 ANALYZER_JOURNEY_GRAPH = "journey_graph"
 ANALYZER_EVENT_GRAPH = "event_graph"
+ANALYZER_DOCUMENT_BUILDER = "document_builder"
 
 #: Capability id → wave that introduces it (None = available now).
+#: Append-only: ``tests/test_query_contract_drift.py`` indexes into this list.
 CAPABILITY_WAVES: dict[str, int | None] = {
     "journey_graph": None,
     "event_graph": 2,
@@ -30,7 +36,7 @@ CAPABILITY_WAVES: dict[str, int | None] = {
     "runtime_validation": 7,
 }
 
-#: Which capabilities each intent needs. Wave 1 implements ``funnel`` only.
+#: Which capabilities each intent needs.
 INTENT_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "funnel": ("journey_graph",),
     "locate": ("semantic_search",),
@@ -39,16 +45,13 @@ INTENT_CAPABILITIES: dict[str, tuple[str, ...]] = {
     "runtime": ("runtime_validation",),
 }
 
-IMPLEMENTED_INTENTS = frozenset({"funnel"})
+#: Intents this build can answer. ``architecture``/``impact``/``runtime`` still
+#: return an explicit unavailable-capability envelope.
+IMPLEMENTED_INTENTS = frozenset({"funnel", "locate"})
 
 
 def project_root_for(graph_root: Any, scan_root: Any) -> str:
-    """POSIX path from the analysed root to the project; ``"."`` for the root.
-
-    Deliberately different from the legacy ``--journey`` serializer, which uses
-    the directory's basename. Query results need unique, stable ids across a
-    monorepo, so nesting has to be preserved.
-    """
+    """POSIX path from the analysed root to the project; ``"."`` for the root."""
     try:
         relative = graph_root.resolve().relative_to(scan_root.resolve())
     except ValueError:
@@ -67,12 +70,15 @@ def filters_payload(
     max_paths_total: int,
     max_entries: int,
     event_calls: Sequence[str] | None = None,
+    kinds: Sequence[str] | None = None,
+    per_kind: bool = False,
+    min_relevance: object | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "kinds": None,
+        "kinds": list(kinds) if kinds is not None else None,
         "top_k": top_k,
-        "per_kind": False,
-        "min_relevance": None,
+        "per_kind": per_kind,
+        "min_relevance": min_relevance,
         "scope": scope,
         "from": from_route,
         "max_depth": max_depth,
@@ -90,6 +96,7 @@ def filters_payload(
 def capability_rows(
     intent: str,
     *,
+    semantic_search: tuple[str, str | None],
     journey_graph_status: str = "used",
     journey_graph_reason: str | None = None,
     event_graph_status: str = "skipped",
@@ -98,19 +105,19 @@ def capability_rows(
 ) -> list[dict[str, Any]]:
     """Report every capability this intent could use, available or not.
 
-    Availability is per build; usage is per query. ``unavailable`` means this
-    build cannot run it at all (it lands in a later wave), while ``skipped`` means
-    it exists and this query did not need it.
+    ``semantic_search`` has no default: every call site must say whether
+    retrieval ran, was skipped, or is unavailable in this environment. That keeps
+    a stale "introduced in Wave 3" reason from ever shipping.
     """
     required = set(INTENT_CAPABILITIES.get(intent, ())) | set(extra_required)
     rows: list[dict[str, Any]] = []
     for capability, wave in CAPABILITY_WAVES.items():
         if capability == "journey_graph":
-            status = journey_graph_status
-            reason = journey_graph_reason
+            status, reason = journey_graph_status, journey_graph_reason
         elif capability == "event_graph":
-            status = event_graph_status
-            reason = event_graph_reason
+            status, reason = event_graph_status, event_graph_reason
+        elif capability == "semantic_search":
+            status, reason = semantic_search
         else:
             status = "unavailable"
             reason = f"introduced in Wave {wave}"
@@ -188,15 +195,18 @@ def route_result(
     paths_available: int,
     evidence: Sequence[dict[str, Any]],
     page_file: str | None = None,
+    score: float | None = None,
+    relevance: float | None = None,
+    match: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    payload = {
         "kind": "route",
         "id": f"route:{project_root}:{route.url_path}",
         "title": route.url_path,
         "project_root": project_root,
         "framework": framework,
-        "score": None,
-        "relevance": None,
+        "score": score,
+        "relevance": relevance,
         "data": {
             "route": route.url_path,
             "component": route.component,
@@ -214,6 +224,9 @@ def route_result(
         },
         "evidence": dedupe_evidence(evidence),
     }
+    if match is not None:
+        payload["data"]["match"] = dict(match)
+    return payload
 
 
 def event_result(
@@ -228,17 +241,20 @@ def event_result(
     depth_limited: bool,
     paths_available: int,
     evidence: Sequence[dict[str, Any]],
+    score: float | None = None,
+    relevance: float | None = None,
+    match: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """One event, one project: every call site and every linked route."""
     first = call_sites[0]
-    return {
+    payload = {
         "kind": "event",
         "id": f"event:{project_root}:{name}",
         "title": name,
         "project_root": project_root,
         "framework": framework,
-        "score": None,
-        "relevance": None,
+        "score": score,
+        "relevance": relevance,
         "data": {
             "name": name,
             "callee": first["callee"],
@@ -254,6 +270,102 @@ def event_result(
         },
         "evidence": dedupe_evidence(evidence),
     }
+    if match is not None:
+        payload["data"]["match"] = dict(match)
+    return payload
+
+
+def file_result(
+    *,
+    project_root: str,
+    framework: str,
+    path: str,
+    symbols: Sequence[str],
+    imports: Sequence[str],
+    evidence: Sequence[dict[str, Any]],
+    score: float | None = None,
+    relevance: float | None = None,
+    match: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "kind": "file",
+        "id": f"file:{project_root}:{path}",
+        "title": path,
+        "project_root": project_root,
+        "framework": framework,
+        "score": score,
+        "relevance": relevance,
+        "data": {
+            "path": path,
+            "symbols": list(symbols),
+            "imports": list(imports),
+            "match": dict(match) if match is not None else None,
+        },
+        "evidence": dedupe_evidence(evidence),
+    }
+
+
+def framework_result(
+    *,
+    project_root: str,
+    framework: str,
+    payload: Mapping[str, Any],
+    evidence: Sequence[dict[str, Any]],
+    score: float | None = None,
+    relevance: float | None = None,
+    match: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "kind": "framework",
+        "id": f"framework:{project_root}",
+        "title": framework,
+        "project_root": project_root,
+        "framework": framework,
+        "score": score,
+        "relevance": relevance,
+        "data": {
+            "framework": payload.get("framework"),
+            "routing_style": payload.get("routing_style"),
+            "confidence": payload.get("confidence"),
+            "signals": list(payload.get("signals") or []),
+            "root": payload.get("root"),
+            "package_name": payload.get("package_name"),
+            "match": dict(match) if match is not None else None,
+        },
+        "evidence": dedupe_evidence(evidence),
+    }
+
+
+def gap_result(
+    *,
+    project_root: str,
+    framework: str,
+    message: str,
+    source_file: str | None,
+    source_line: int | None,
+    confidence: str,
+    evidence: Sequence[dict[str, Any]],
+    score: float | None = None,
+    relevance: float | None = None,
+    match: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "kind": "gap",
+        "id": f"gap:{project_root}:{source_file or '-'}:{source_line or 0}",
+        "title": message,
+        "project_root": project_root,
+        "framework": framework,
+        "score": score,
+        "relevance": relevance,
+        "data": {
+            "message": message,
+            "source_file": source_file,
+            "source_line": source_line,
+            "confidence": confidence,
+            "match": dict(match) if match is not None else None,
+        },
+        "evidence": dedupe_evidence(evidence),
+    }
 
 
 def project_block(
@@ -264,8 +376,10 @@ def project_block(
     total_entries: int,
     entry_routes: Sequence[str],
     truncated: bool,
+    document_count: int | None = None,
+    documents_truncated: bool | None = None,
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "framework": framework,
         "root": root,
         "entries_considered": entries_considered,
@@ -273,6 +387,11 @@ def project_block(
         "entry_routes": list(entry_routes),
         "truncated": truncated,
     }
+    if document_count is not None:
+        payload["document_count"] = document_count
+    if documents_truncated is not None:
+        payload["documents_truncated"] = documents_truncated
+    return payload
 
 
 def route_subject(route: str) -> dict[str, Any]:
@@ -301,8 +420,9 @@ def answer(
     confidence: str,
     truncated: bool,
     depth_limited: bool,
+    target_resolution: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    payload: dict[str, Any] = {
         "kind": "funnel",
         "subject": dict(subject),
         "project_roots": sorted(project_roots),
@@ -311,6 +431,27 @@ def answer(
         "confidence": confidence,
         "truncated": truncated,
         "depth_limited": depth_limited,
+    }
+    if target_resolution is not None:
+        payload["target_resolution"] = dict(target_resolution)
+    return payload
+
+
+def locate_answer(
+    *,
+    query_kinds: Sequence[str],
+    top_k: int,
+    per_kind: bool,
+    result_count: int,
+    truncated: bool,
+) -> dict[str, Any]:
+    return {
+        "kind": "locate",
+        "query_kinds": list(query_kinds),
+        "top_k": top_k,
+        "per_kind": per_kind,
+        "result_count": result_count,
+        "truncated": truncated,
     }
 
 
@@ -366,13 +507,25 @@ def sort_gaps(rows: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def sort_results(results: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Order without a relevance score: kind, project, title, id.
+    """Score-desc when retrieval participated, otherwise the frozen Wave 1 key.
 
-    ``score`` is null until retrieval lands (Wave 3), so score-desc ordering
-    cannot apply yet; this key is the frozen fallback.
+    Exact-target funnel answers keep ``score: null`` and their original ordering,
+    so the Wave 1 golden does not drift.
     """
+    rows = list(results)
+    if any(row.get("score") is not None for row in rows):
+        return sorted(
+            rows,
+            key=lambda row: (
+                -(row.get("score") or 0.0),
+                row.get("kind") or "",
+                row.get("project_root") or "",
+                row.get("title") or "",
+                row.get("id") or "",
+            ),
+        )
     return sorted(
-        results,
+        rows,
         key=lambda row: (
             row.get("kind") or "",
             row.get("project_root") or "",
@@ -395,6 +548,9 @@ def envelope(
     query: str | None,
     intent: str,
     intent_confidence: float,
+    backend: str,
+    model: Mapping[str, Any] | None,
+    semantic_search: tuple[str, str | None],
     filters: Mapping[str, Any],
     projects: Sequence[dict[str, Any]],
     answer_payload: dict[str, Any] | None,
@@ -414,8 +570,8 @@ def envelope(
         "mode": MODE_QUERY,
         "rhumb_version": __version__,
         "query": query,
-        "backend": BACKEND_JOURNEY_GRAPH,
-        "model": None,
+        "backend": backend,
+        "model": dict(model) if model is not None else None,
         "intent": intent,
         "intent_confidence": intent_confidence,
         "filters": dict(filters),
@@ -424,6 +580,7 @@ def envelope(
         "answer": answer_payload,
         "capabilities": capability_rows(
             intent,
+            semantic_search=semantic_search,
             journey_graph_status=journey_graph_status,
             journey_graph_reason=journey_graph_reason,
             event_graph_status=event_graph_status,

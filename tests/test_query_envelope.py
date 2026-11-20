@@ -68,15 +68,33 @@ def test_target_not_found_envelope_matches_schema(react_app: Path) -> None:
 
 
 def test_unavailable_intent_envelope_matches_schema(react_app: Path) -> None:
-    payload = query_codebase(react_app, "where is auth handled")
+    payload = query_codebase(react_app, "what breaks if I change Checkout?")
 
     assert_valid(payload)
-    assert payload["intent"] == "locate"
+    assert payload["intent"] == "impact"
     assert payload["answer"] is None
     required = [row for row in payload["capabilities"] if row["required"]]
     assert required[0]["status"] == "unavailable"
-    assert "Wave 3" in required[0]["reason"]
+    assert "Wave 5" in required[0]["reason"]
     assert payload["unresolved"][0]["kind"] == "capability"
+    semantic = next(
+        row for row in payload["capabilities"] if row["id"] == "semantic_search"
+    )
+    assert semantic["status"] == "skipped"
+    assert semantic["reason"] == "no retrieval for this intent"
+
+
+def test_locate_envelope_matches_schema(react_app: Path) -> None:
+    payload = query_codebase(react_app, "where is checkout?")
+
+    assert_valid(payload)
+    assert payload["intent"] == "locate"
+    assert payload["answer"]["kind"] == "locate"
+    assert payload["answer"]["result_count"] == len(payload["results"])
+    assert payload["results"], "the fixture has a /checkout route"
+    assert all(row["score"] is not None for row in payload["results"])
+    assert payload["filters"]["kinds"]
+    assert payload["filters"]["min_relevance"]["route"]["lexical"] > 0
 
 
 def test_truncated_envelope_matches_schema(
@@ -176,12 +194,21 @@ def test_text_render_reports_unproven_absence(
 
 
 def test_text_render_reports_unavailable_intent(react_app: Path) -> None:
-    payload = query_codebase(react_app, "where is auth handled")
+    payload = query_codebase(react_app, "what breaks if I change Checkout?")
+    text = render(payload)
+
+    assert "Intent: impact" in text
+    assert "Unavailable: requires code_graph (introduced in Wave 5)." in text
+    assert "intent 'impact' is not available" not in text
+
+
+def test_text_render_reports_locate(react_app: Path) -> None:
+    payload = query_codebase(react_app, "where is checkout?")
     text = render(payload)
 
     assert "Intent: locate" in text
-    assert "Unavailable: requires semantic_search (introduced in Wave 3)." in text
-    assert "intent 'locate' is not available" not in text
+    assert "route /checkout" in text
+    assert text.endswith("Use --format json for the full envelope.")
 
 
 def test_results_and_projects_are_sorted(react_app: Path) -> None:
@@ -203,7 +230,11 @@ def test_capabilities_report_every_known_capability(react_app: Path) -> None:
 
     assert rows["journey_graph"]["status"] == "used"
     assert rows["journey_graph"]["required"] is True
-    for capability in ("semantic_search", "code_graph", "runtime_validation"):
+    # Wave 3 ships retrieval, so an exact target reports it as skipped, never
+    # "unavailable", regardless of which extras are installed.
+    assert rows["semantic_search"]["status"] == "skipped"
+    assert rows["semantic_search"]["reason"] == "no retrieval for an exact target"
+    for capability in ("code_graph", "runtime_validation"):
         assert rows[capability]["status"] == "unavailable"
         assert rows[capability]["required"] is False
     # Event graph exists in Wave 2 but a route target does not use it.

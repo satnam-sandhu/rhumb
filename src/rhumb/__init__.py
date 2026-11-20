@@ -41,7 +41,7 @@ from rhumb.journeys.types import (
     RouteNode,
     RouteSource,
 )
-from rhumb.query import query_codebase, query_funnel
+from rhumb.query import query_codebase, query_funnel, query_locate
 
 __all__ = [
     # Primary API
@@ -50,6 +50,7 @@ __all__ = [
     "analyze",
     "query_codebase",
     "query_funnel",
+    "query_locate",
     "JourneyGraph",
     "JourneyPath",
     "RouteNode",

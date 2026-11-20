@@ -24,7 +24,7 @@ It does not run the app, does not require a browser, and has no LLM in the extra
 |---|---|
 | Framework detection | React Router, TanStack Router, Expo Router; detects Next, Remix, Angular, Vue Router, SvelteKit, Vite+React |
 | Routes | URL path, component, source file/line, layout, confidence, source kind |
-| Navigation edges | `link`, `navigate`, `nav_config`, `redirect`, `filesystem` |
+| Navigation edges | `link`, `navigate`, `nav_config`, `redirect`, `filesystem`, `anchor` |
 | Journey paths | Ordered route steps from a start route, capped at depth 5 / 40 paths |
 | End-route map | `ends`: destination → inbound paths |
 | Gaps | Unresolved targets, parse misses, dynamic nav |

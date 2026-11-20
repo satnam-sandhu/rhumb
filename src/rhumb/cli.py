@@ -112,7 +112,55 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Start route for --scope from",
     )
-    query.add_argument("--top-k", type=int, default=5, help="Max paths shown per project")
+    query.add_argument(
+        "--kind",
+        dest="kinds",
+        metavar="KIND",
+        action="append",
+        choices=["file", "framework", "route", "event", "gap"],
+        default=None,
+        help=(
+            "Restrict locate result kinds (repeatable). For a funnel, restricts "
+            "retrieval to that target kind."
+        ),
+    )
+    query.add_argument(
+        "--per-kind",
+        action="store_true",
+        help="Return top-k results independently per kind (locate)",
+    )
+    query.add_argument(
+        "--min-relevance",
+        type=float,
+        default=None,
+        help="Override every calibrated per-kind relevance threshold",
+    )
+    query.add_argument(
+        "--model",
+        default=None,
+        help="Encoder override (default: the pinned model2vec model)",
+    )
+    query.add_argument(
+        "--offline",
+        action="store_true",
+        help="Use cached model weights only; never download",
+    )
+    query.add_argument(
+        "--require-vectors",
+        action="store_true",
+        help="Fail instead of falling back to lexical-only retrieval",
+    )
+    query.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Disable the query document/vector cache",
+    )
+    query.add_argument(
+        "--rebuild-index",
+        action="store_true",
+        help="Ignore the existing query cache and rebuild",
+    )
+    query.add_argument("--top-k", type=int, default=5, help="Max paths/results shown per project")
     query.add_argument("--max-depth", type=int, default=5, help="Max edges per path")
     query.add_argument(
         "--max-paths",
@@ -157,8 +205,18 @@ def _is_query_mode(args: argparse.Namespace) -> bool:
             args.event,
             args.scope,
             args.from_route,
+            args.kinds,
+            args.min_relevance,
+            args.model,
         )
-    ) or bool(args.event_calls)
+    ) or bool(
+        args.event_calls
+        or args.per_kind
+        or args.offline
+        or args.require_vectors
+        or args.no_cache
+        or args.rebuild_index
+    )
 
 
 def _ensure_utf8_streams() -> None:
@@ -225,11 +283,15 @@ def _run_query(args: argparse.Namespace, project_path: Path) -> int:
     intent = args.intent or "funnel"
     if args.target is not None and args.event is not None:
         raise ValueError("pass --target ROUTE or --event NAME, not both")
-    if (
+    if intent == "locate":
+        if not args.query:
+            raise ValueError("--intent locate needs --query TEXT")
+        if args.target is not None or args.event is not None:
+            raise ValueError("locate does not take --target or --event")
+    elif intent == "funnel" and (
         args.query is None
         and args.target is None
         and args.event is None
-        and intent == "funnel"
     ):
         if args.event_calls:
             raise ValueError(
@@ -238,6 +300,7 @@ def _run_query(args: argparse.Namespace, project_path: Path) -> int:
         raise ValueError("query mode needs --query TEXT or --target ROUTE or --event NAME")
 
     started = time.perf_counter()
+    diagnostics: dict = {}
     payload = query_codebase(
         project_path,
         args.query,
@@ -252,6 +315,15 @@ def _run_query(args: argparse.Namespace, project_path: Path) -> int:
         route=args.target,
         event=args.event,
         event_calls=tuple(args.event_calls),
+        kinds=args.kinds,
+        min_relevance=args.min_relevance,
+        per_kind=args.per_kind,
+        model=args.model,
+        offline=args.offline,
+        require_vectors=args.require_vectors,
+        cache=not args.no_cache,
+        rebuild_index=args.rebuild_index,
+        diagnostics=diagnostics,
     )
     elapsed_ms = (time.perf_counter() - started) * 1000
 
@@ -261,58 +333,84 @@ def _run_query(args: argparse.Namespace, project_path: Path) -> int:
         print(json.dumps(payload, indent=2, ensure_ascii=False))
 
     if args.verbose:
-        _print_query_verbose(payload, elapsed_ms)
+        _print_query_verbose(payload, elapsed_ms, diagnostics)
 
     answer = payload.get("answer")
-    if args.fail_on_empty and (answer is None or answer["path_count"] == 0):
-        return EXIT_EMPTY
+    if args.fail_on_empty:
+        if answer is None:
+            return EXIT_EMPTY
+        if answer.get("kind") == "locate":
+            if answer.get("result_count", 0) == 0:
+                return EXIT_EMPTY
+        elif answer.get("path_count", 0) == 0:
+            return EXIT_EMPTY
     return EXIT_OK
 
 
-def _print_query_verbose(payload: dict, elapsed_ms: float) -> None:
+def _print_query_verbose(
+    payload: dict, elapsed_ms: float, diagnostics: dict | None = None
+) -> None:
+    diagnostics = diagnostics or {}
     print("Mode: query (verbose)", file=sys.stderr)
     print(f"Backend: {payload['backend']}", file=sys.stderr)
+    if payload.get("model"):
+        print(f"Model: {payload['model']['name']}@{payload['model']['revision']}", file=sys.stderr)
     print(f"Elapsed: {elapsed_ms:.1f} ms", file=sys.stderr)
+    for key in (
+        "cache",
+        "index_cache",
+        "document_count",
+        "documents_truncated",
+        "vectors",
+    ):
+        if key in diagnostics:
+            print(f"{key}: {diagnostics[key]}", file=sys.stderr)
+    if diagnostics.get("vector_warning"):
+        print(f"warning: {diagnostics['vector_warning']}", file=sys.stderr)
     for block in payload["projects"]:
         print(
             "  [{root}] framework={framework} entries={considered}/{total} "
-            "truncated={truncated}".format(
+            "truncated={truncated} docs={docs}".format(
                 root=block["root"],
                 framework=block["framework"],
                 considered=block["entries_considered"],
                 total=block["total_entries"],
                 truncated="yes" if block["truncated"] else "no",
+                docs=block.get("document_count", "-"),
             ),
             file=sys.stderr,
         )
     for result in payload["results"]:
         data = result["data"]
-        if result["kind"] == "event":
-            print(
-                "  event {name}: sites={sites} links={links} "
-                "paths={count}/{available} truncated={truncated} depth_limited={depth}".format(
-                    name=data["name"],
-                    sites=len(data["call_sites"]),
-                    links=",".join(data["linked_routes"]) or "-",
-                    count=sum(len(paths) for paths in data["funnels"].values()),
-                    available=data["paths_available"],
-                    truncated="yes" if data["truncated"] else "no",
-                    depth="yes" if data["depth_limited"] else "no",
-                ),
-                file=sys.stderr,
-            )
-            continue
         print(
-            "  {route}: paths={count}/{available} truncated={truncated} "
-            "depth_limited={depth}".format(
-                route=data["route"],
-                count=len(data["funnels"].get(data["route"], [])),
-                available=data["paths_available"],
-                truncated="yes" if data["truncated"] else "no",
-                depth="yes" if data["depth_limited"] else "no",
+            "  {kind} {title}  score={score} relevance={relevance}".format(
+                kind=result["kind"],
+                title=result["title"],
+                score=result["score"],
+                relevance=result["relevance"],
             ),
             file=sys.stderr,
         )
+        if result["kind"] == "event":
+            print(
+                "    sites={sites} links={links} paths={count}/{available}".format(
+                    sites=len(data.get("call_sites") or []),
+                    links=",".join(data.get("linked_routes") or []) or "-",
+                    count=sum(len(paths) for paths in (data.get("funnels") or {}).values()),
+                    available=data.get("paths_available", 0),
+                ),
+                file=sys.stderr,
+            )
+        elif result["kind"] == "route":
+            print(
+                "    paths={count}/{available} truncated={truncated} depth_limited={depth}".format(
+                    count=len((data.get("funnels") or {}).get(data.get("route"), [])),
+                    available=data.get("paths_available", 0),
+                    truncated="yes" if data.get("truncated") else "no",
+                    depth="yes" if data.get("depth_limited") else "no",
+                ),
+                file=sys.stderr,
+            )
     print(f"Unresolved: {len(payload['unresolved'])}", file=sys.stderr)
 
 

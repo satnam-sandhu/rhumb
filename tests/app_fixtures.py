@@ -354,6 +354,95 @@ def write_events_monorepo(tmp: Path) -> Path:
     return root
 
 
+def write_tanstack_nav_app(tmp: Path) -> Path:
+    """TanStack app with every nav shape found on the real repos.
+
+    Deliberately not in ``FIXTURES``: it exists to pin nav extraction, not to
+    grow the frozen ``--journey`` golden set.
+    """
+    app = tmp / "app"
+    _write(
+        app,
+        "package.json",
+        '{"name":"nav","dependencies":{"@tanstack/react-router":"1.132.0",'
+        '"react":"19.1.1"}}\n',
+    )
+    _write(
+        app,
+        "src/routes/__root.tsx",
+        "export const Route = createRootRoute({ component: Outlet });\n",
+    )
+    _write(
+        app,
+        "src/routes/index.tsx",
+        "export const Route = createFileRoute('/')({ component: Home });\n",
+    )
+    _write(
+        app,
+        "src/routes/_shell.tsx",
+        "export const Route = createFileRoute('/_shell')({ component: Shell });\n",
+    )
+    _write(
+        app,
+        "src/routes/_shell.agents.tsx",
+        "export const Route = createFileRoute('/_shell/agents')({ component: Agents });\n",
+    )
+    for path, name in (
+        ("/terms", "terms"),
+        ("/pricing", "pricing"),
+        ("/journey", "journey"),
+        ("/orphan", "orphan"),
+        ("/agent/$agentId", "agent.$agentId"),
+    ):
+        _write(
+            app,
+            f"src/routes/{name}.tsx",
+            f"export const Route = createFileRoute('{path}')({{ component: View }});\n",
+        )
+    _write(
+        app,
+        "src/lib/constants.ts",
+        "export const NAV = [\n"
+        "  { id: 'agents', label: 'Agents', icon: 'sparkles', to: '/agents' },\n"
+        "];\n"
+        "export const AGENTS = [\n"
+        "  { id: 'a', name: 'A', parent: { label: 'Journey', to: '/journey' } },\n"
+        "];\n"
+        "export const EXTRA = { label: 'Docs', to: 'https://example.com' };\n"
+        "export const API = { id: 'delete', to: '/admin' };\n",
+    )
+    # Only anchors: this file must still be scanned after the marker widening.
+    _write(
+        app,
+        "src/components/footer.tsx",
+        "export function Footer() {\n"
+        "  return (\n"
+        "    <footer>\n"
+        '      <a href="/terms">Terms</a>\n'
+        '      <a href="#/pricing">Pricing</a>\n'
+        '      <a href="https://example.com">External</a>\n'
+        '      <a href="#section">Section</a>\n'
+        "    </footer>\n"
+        "  );\n"
+        "}\n",
+    )
+    _write(
+        app,
+        "src/components/param-link.tsx",
+        'export function ParamLink() { return <a href="/agent/helix_orchestrator">Agent</a>; }\n',
+    )
+    _write(
+        app,
+        "src/components/dynamic.tsx",
+        'import { useNavigate } from "@tanstack/react-router";\n'
+        "export function Dynamic() {\n"
+        "  const navigate = useNavigate();\n"
+        "  return <button onClick={() => navigate({ to: projectId })}>go</button>;\n"
+        "}\n",
+    )
+    return app
+
+
 FIXTURES = {
     "react_router": write_react_app,
     "tanstack_router": write_tanstack_app,

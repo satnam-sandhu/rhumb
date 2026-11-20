@@ -48,6 +48,8 @@ NAV_SCAN_MARKERS = (
     "redirect(",
     " to=",
     "to:",
+    "<a ",
+    "href=",
 )
 LINK_TAGS = frozenset({"Link", "Navigate"})
 VIRTUAL_BUILDERS = frozenset(
@@ -224,6 +226,27 @@ def normalize_url_path(path: str) -> str:
     return path or "/"
 
 
+def normalize_nav_literal(raw: str | None) -> str | None:
+    """One normalizer for every nav literal (Link, href, config).
+
+    ``#/pricing`` must become ``/pricing`` before ``normalize_url_path`` sees it;
+    that function strips everything after ``#`` and would turn the target into
+    ``/``. Bare fragments (``#section``) are not routes.
+    """
+    if raw is None:
+        return None
+    value = raw.strip()
+    if not value:
+        return None
+    if value.startswith(("http://", "https://", "mailto:", "tel:", "javascript:", "//")):
+        return None
+    if value.startswith("#"):
+        if not value.startswith("#/"):
+            return None
+        value = value[1:]
+    return normalize_url_path(value)
+
+
 def strip_pathless_segments(path: str) -> str:
     """Drop pathless ``_layout`` ids; strip trailing ``_`` nest opt-out.
 
@@ -385,6 +408,28 @@ def collect_layouts(
     """Nearest pathless / ``route.tsx`` / ``__root`` layouts (nearest first)."""
     layouts: list[str] = []
     routes_root = routes_root.resolve()
+    route_resolved = route_file.resolve()
+
+    # Flat file routes encode their parents in the filename:
+    # `_shell.agent.$agentId.tsx` -> `_shell.tsx`; `project.$projectId.settings.tsx`
+    # -> `project.$projectId.tsx`; `blog.index.tsx` -> `blog.tsx`. The directory
+    # walk below only finds `route.tsx`/pathless directories and missed these.
+    if route_file.parent.resolve() == routes_root:
+        parts = route_file.stem.split(".")
+        if parts and parts[-1] == "index":
+            parts = parts[:-1]
+        for cut in range(len(parts), 0, -1):
+            stem = ".".join(parts[:cut])
+            if stem == "__root":
+                continue
+            for ext in SOURCE_EXTENSIONS:
+                candidate = routes_root / f"{stem}{ext}"
+                if candidate.is_file() and candidate.resolve() != route_resolved:
+                    layouts.append(
+                        str(candidate.relative_to(project_dir)).replace("\\", "/")
+                    )
+                    break
+
     current = route_file.parent
 
     while True:
@@ -416,7 +461,15 @@ def collect_layouts(
             layouts.append(str(root.relative_to(project_dir)).replace("\\", "/"))
             break
 
-    return layouts
+    # Flat and directory forms can describe the same layout; keep nearest-first
+    # order but never report the same file twice.
+    deduped: list[str] = []
+    for layout in layouts:
+        if layout not in deduped and layout != str(
+            route_file.relative_to(project_dir)
+        ).replace("\\", "/"):
+            deduped.append(layout)
+    return deduped
 
 
 def _confidence_for_url(url: str) -> Confidence:
@@ -1417,6 +1470,45 @@ def _property_node_from_object(source_bytes: bytes, obj: Any, prop: str) -> Any 
     return None
 
 
+_NAV_CONFIG_TARGET_KEYS = ("to", "href")
+_NAV_CONFIG_LABEL_KEYS = frozenset({"label", "title", "name"})
+
+
+def _object_keys(source_bytes: bytes, obj: Any) -> set[str]:
+    keys: set[str] = set()
+    for child in obj.children:
+        if child.type != "pair":
+            continue
+        for part in child.children:
+            if part.type == "property_identifier":
+                keys.add(node_text(source_bytes, part))
+                break
+            if part.type == "string":
+                value = string_literal_value(source_bytes, part)
+                if value is not None:
+                    keys.add(value)
+                break
+    return keys
+
+
+def _nav_config_target(source_bytes: bytes, obj: Any) -> tuple[str, int] | None:
+    """A nav record: label-ish sibling plus a literal ``to``/``href``."""
+    if not (_object_keys(source_bytes, obj) & _NAV_CONFIG_LABEL_KEYS):
+        return None
+    for key in _NAV_CONFIG_TARGET_KEYS:
+        node = _property_node_from_object(source_bytes, obj, key)
+        if node is None or node.type not in {"string", "template_string"}:
+            continue
+        raw = string_literal_value(source_bytes, node)
+        if raw is None or not raw.startswith(("/", "#/")):
+            continue
+        normalized = normalize_nav_literal(raw)
+        if normalized is None:
+            continue
+        return normalized, node.start_point[0] + 1
+    return None
+
+
 def resolve_path_expression(
     source_bytes: bytes,
     expr: Any,
@@ -1511,7 +1603,9 @@ def iter_nav_candidate_files(project_dir: Path) -> list[Path]:
             continue
         try:
             text = path.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeDecodeError):
+            # A vendored/non-UTF-8 source file is a coverage fact, not a crash.
+            # `parse_js_ts` reports the same file as a parse failure later.
             continue
         if any(marker in text for marker in NAV_SCAN_MARKERS):
             files.append(path)
@@ -1571,6 +1665,11 @@ def extract_navigation(
                 confidence = Confidence.MEDIUM
 
             to_path = normalize_url_path(to_path)
+            if known_routes and to_path not in known_routes:
+                matched = match_route_pattern(to_path, known_routes)
+                if matched is not None:
+                    to_path = matched
+                    confidence = Confidence.MEDIUM
             edge = NavEdge(
                 from_path=edge.from_path,
                 to_path=to_path,
@@ -1601,6 +1700,61 @@ def extract_navigation(
     return edges, gaps
 
 
+def match_route_pattern(target: str, known_routes: set[str]) -> str | None:
+    """Map a concrete literal onto a ``$param`` route pattern.
+
+    ``/agent/helix_orchestrator`` -> ``/agent/$agentId``. Equal segment count,
+    literal segments must match, ``$name`` matches any non-empty segment. The
+    pattern with the most literal segments wins; a tie is ambiguous and returns
+    ``None`` so the caller keeps its gap instead of guessing.
+    """
+    if target in known_routes:
+        return target
+    target_parts = [part for part in target.split("/") if part]
+    best: str | None = None
+    best_literals = -1
+    ambiguous = False
+    for route in known_routes:
+        parts = [part for part in route.split("/") if part]
+        if len(parts) != len(target_parts):
+            continue
+        literals = 0
+        matched = True
+        for route_part, target_part in zip(parts, target_parts):
+            if route_part.startswith("$"):
+                if not target_part:
+                    matched = False
+                    break
+                continue
+            if route_part != target_part:
+                matched = False
+                break
+            literals += 1
+        if not matched:
+            continue
+        if literals > best_literals:
+            best = route
+            best_literals = literals
+            ambiguous = False
+        elif literals == best_literals:
+            ambiguous = True
+    return None if ambiguous else best
+
+
+def _resolve_relative_target(raw: str, from_path: str) -> str:
+    """Resolve `./x`, `../x`, `.`, `..` against a known source URL path."""
+    segments = [part for part in from_path.split("/") if part]
+    for part in raw.split("/"):
+        if part in {"", "."}:
+            continue
+        if part == "..":
+            if segments:
+                segments.pop()
+        else:
+            segments.append(part)
+    return "/" + "/".join(segments)
+
+
 def extract_nav_from_parse(
     parsed: JsParseResult,
     source_file: str,
@@ -1627,8 +1781,20 @@ def extract_nav_from_parse(
                 )
             )
             return
-        if raw.startswith(("http://", "https://", "mailto:")):
+        # TanStack relative navigation: `to="."` is a self-navigation (often a
+        # search-param update), not a missing route. Without a known source route
+        # we cannot resolve it, so it is not an edge and not a gap.
+        if raw in {".", ".."} or raw.startswith(("./", "../")):
+            if from_path is None:
+                return
+            resolved = _resolve_relative_target(raw, from_path)
+            if resolved == normalize_url_path(from_path):
+                return
+            raw = resolved
+        normalized = normalize_nav_literal(raw)
+        if normalized is None:
             return
+        raw = normalized
         edges.append(
             NavEdge(
                 from_path=from_path,
@@ -1640,7 +1806,7 @@ def extract_nav_from_parse(
             )
         )
 
-    def walk(node: Any) -> None:
+    def walk(node: Any, in_array: bool = False) -> None:
         if node.type in {"jsx_self_closing_element", "jsx_opening_element"}:
             name = _jsx_name(source_bytes, node)
             if name in LINK_TAGS:
@@ -1667,6 +1833,35 @@ def extract_nav_from_parse(
                                 confidence=Confidence.LOW,
                             )
                         )
+            elif name == "a":
+                # Anchor navigation: literal href only. A bare fragment is not a
+                # route; an unresolved expression is skipped (not a gap), because
+                # anchors are commonly used for non-route UI.
+                line = node.start_point[0] + 1
+                href = _jsx_attr_string(source_bytes, node, "href")
+                if href is not None:
+                    emit_path(href, "anchor", line, "dynamic anchor href unresolved")
+                else:
+                    expr = _jsx_attr_expression(source_bytes, node, "href")
+                    if expr is not None:
+                        resolved = resolve_path_expression(
+                            source_bytes, expr, parsed, project_dir, source_file
+                        )
+                        if resolved is not None:
+                            emit_path(
+                                resolved,
+                                "anchor",
+                                line,
+                                "dynamic anchor href unresolved",
+                            )
+
+        if node.type == "object" and in_array:
+            # Nav config record: {label|title|name, to|href}. Array ancestry is
+            # what separates nav records from arbitrary objects.
+            target = _nav_config_target(source_bytes, node)
+            if target is not None:
+                raw, line = target
+                emit_path(raw, "nav_config", line, "dynamic nav config target unresolved")
 
         if node.type == "call_expression":
             call_kind = _nav_call_kind(source_bytes, node)
@@ -1696,8 +1891,20 @@ def extract_nav_from_parse(
                         f"dynamic {call_kind} target unresolved",
                     )
 
+        if node.type == "array":
+            for child in node.children:
+                walk(child, True)
+            return
+        if node.type == "object":
+            for child in node.children:
+                walk(child, in_array)
+            return
+        if in_array and node.type in {"pair", "spread_element"}:
+            for child in node.children:
+                walk(child, True)
+            return
         for child in node.children:
-            walk(child)
+            walk(child, False)
 
     walk(parsed.root)
     return edges, gaps

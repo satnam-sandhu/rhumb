@@ -558,3 +558,62 @@ def _collect_import_clause(
             for ident in child.children:
                 if ident.type == "identifier":
                     imports[node_text(source_bytes, ident)] = module
+
+def extract_symbols(result: JsParseResult) -> tuple[str, ...]:
+    """Top-level declaration names, sorted and unique.
+
+    Covers functions, classes, interfaces, type aliases, enums, variable
+    declarators, and named export specifiers. Anonymous default expressions are
+    skipped (there is no name to index). Parse failure yields ``()``.
+    """
+    if not result.ok or result.root is None:
+        return ()
+    source_bytes = result.source_bytes
+    names: set[str] = set()
+    declaration_types = {
+        "function_declaration",
+        "class_declaration",
+        "interface_declaration",
+        "type_alias_declaration",
+        "enum_declaration",
+    }
+
+    def add_named(node: Any) -> None:
+        name = node.child_by_field_name("name")
+        if name is not None:
+            names.add(node_text(source_bytes, name))
+
+    def process(node: Any) -> None:
+        if node.type in declaration_types:
+            add_named(node)
+            return
+        if node.type in {"lexical_declaration", "variable_declaration"}:
+            for declarator in node.children:
+                if declarator.type != "variable_declarator":
+                    continue
+                name = declarator.child_by_field_name("name")
+                if name is not None and name.type == "identifier":
+                    names.add(node_text(source_bytes, name))
+            return
+        if node.type == "export_statement":
+            declaration = node.child_by_field_name("declaration")
+            if declaration is not None:
+                process(declaration)
+                return
+            for clause in node.children:
+                if clause.type != "export_clause":
+                    continue
+                for specifier in clause.children:
+                    if specifier.type != "export_specifier":
+                        continue
+                    identifiers = [
+                        item for item in specifier.children if item.type == "identifier"
+                    ]
+                    if identifiers:
+                        # `export { other as renamed }` exports `renamed`.
+                        names.add(node_text(source_bytes, identifiers[-1]))
+
+    # Top level only: a local variable inside a component is not a symbol.
+    for child in result.root.children:
+        process(child)
+    return tuple(sorted(names))

@@ -128,11 +128,32 @@ def test_query_and_journey_are_mutually_exclusive(react_app: Path) -> None:
 
 
 def test_unavailable_intent_exits_zero(react_app: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert main([str(react_app), "--intent", "locate"]) == 0
+    assert main([str(react_app), "--intent", "impact"]) == 0
 
     payload = json.loads(capsys.readouterr().out)
     assert payload["answer"] is None
     assert payload["results"] == []
+    assert payload["unresolved"][0]["kind"] == "capability"
+
+
+def test_locate_without_query_exits_one(
+    react_app: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([str(react_app), "--intent", "locate"]) == 1
+
+    assert "--intent locate needs --query TEXT" in capsys.readouterr().err
+
+
+def test_locate_cli_returns_a_locate_answer(
+    react_app: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main([str(react_app), "--query", "where is checkout?"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["intent"] == "locate"
+    assert payload["answer"]["kind"] == "locate"
+    assert payload["answer"]["result_count"] > 0
+    assert payload["results"][0]["kind"] in {"route", "file", "event", "gap", "framework"}
 
 
 def test_invalid_top_k_exits_one(react_app: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -144,16 +165,19 @@ def test_invalid_top_k_exits_one(react_app: Path, capsys: pytest.CaptureFixture[
 def test_query_without_route_target_answers_with_event_envelope(
     react_app: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Wave 2: no route token means an event target, not a usage error.
+    """No route token is an event target, then a retrieval question.
 
-    The envelope carries `event_not_found`; exit stays 0 unless the caller asked
-    for `--fail-on-empty`, because "nothing matched" is an answer, not a failure.
+    The fixture has no analytics and no matching route, so the answer is an
+    explicit no-results row -- never `event_not_found` (Wave 3 replaced the
+    exact-only miss with retrieval). Exit stays 0 unless `--fail-on-empty`.
     """
     assert main([str(react_app), "--query", "user paying"]) == 0
 
     payload = json.loads(capsys.readouterr().out)
     assert payload["results"] == []
-    assert payload["unresolved"][0]["kind"] == "event_not_found"
+    kinds = {row["kind"] for row in payload["unresolved"]}
+    assert "event_not_found" not in kinds
+    assert kinds & {"no_results", "no_results_incomplete"}
 
 
 def test_fail_on_empty_exits_three_for_missing_event(

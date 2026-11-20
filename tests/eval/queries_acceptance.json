@@ -1,0 +1,19 @@
+[
+  {"query": "my activation event is user paying", "kind": "event", "expected": ["payment_completed"], "top_k": 1},
+  {"query": "when someone buys something", "kind": "event", "expected": ["purchase_completed"], "top_k": 3},
+  {"query": "cart page visit", "kind": "event", "expected": ["cart_viewed"], "top_k": 3},
+  {"query": "user signed in", "kind": "event", "expected": ["signin_viewed"], "top_k": 3},
+  {"query": "application boot", "kind": "event", "expected": ["app_started"], "top_k": 3},
+  {"query": "checkout", "kind": "route", "expected": ["/checkout"], "top_k": 1},
+  {"query": "where is checkout", "kind": "route", "expected": ["/checkout"], "top_k": 1},
+  {"query": "home route", "kind": "route", "expected": ["/"], "top_k": 3},
+  {"query": "orders screen", "kind": "route", "expected": ["/orders"], "top_k": 3},
+  {"query": "signin page", "kind": "route", "expected": ["/signin"], "top_k": 3},
+  {"query": "posthog wrapper", "kind": "file", "expected": ["src/lib/analytics.ts"], "top_k": 3},
+  {"query": "shared event constants", "kind": "file", "expected": ["src/lib/events.ts"], "top_k": 3},
+  {"query": "checkout component file", "kind": "file", "expected": ["src/pages/Checkout.tsx"], "top_k": 3},
+  {"query": "orders component file", "kind": "file", "expected": ["src/pages/Orders.tsx"], "top_k": 3},
+  {"query": "blockchain ledger", "kind": null, "expected": [], "top_k": 5},
+  {"query": "cooking recipe", "kind": null, "expected": [], "top_k": 5},
+  {"query": "weather forecast", "kind": null, "expected": [], "top_k": 5}
+]

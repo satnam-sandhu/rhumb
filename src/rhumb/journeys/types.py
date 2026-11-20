@@ -43,7 +43,7 @@ class NavEdge:
     to_path: str
     source_file: str
     source_line: int
-    kind: str  # link | navigate | nav_config | redirect | filesystem
+    kind: str  # link | navigate | nav_config | redirect | filesystem | anchor
     confidence: Confidence = Confidence.HIGH
 
 

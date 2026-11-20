@@ -19,6 +19,12 @@ uv run rhumb ./path/to/app --query "what leads to /checkout?" --format text
 uv run rhumb ./path/to/app --event payment_completed
 uv run rhumb ./path/to/app --query "what leads to payment_completed?"
 uv run rhumb ./path/to/app --query "paying" --event-call trackEvent
+uv run rhumb ./path/to/app --query "where is auth handled?"   # locate
+uv sync --extra query                                # optional vector backend
+RHUMB_RUN_EVAL=1 uv run pytest -m eval -q            # real-model acceptance gate
+uv run python scripts/calibrate_relevance.py         # calibration diagnostics
+uv run python scripts/audit_nav.py ./app \
+  --target /agents --negative "where is kubernetes deployment"
 ```
 
 Only pytest is wired up. There is no committed ruff/mypy/lint config; do not
@@ -33,9 +39,20 @@ config — do not rename it.
   a framework plugin. Plugins live in `src/rhumb/journeys/` (plural).
 - `src/rhumb/query/` is the query layer: `funnels.py` (scopes, caps, absence,
   route *and* event targets), `intent.py` (text → intent/target, pure),
-  `text.py` (normalization, pure), `envelope.py` (shaping/ordering only),
-  `render.py` (envelope → text only), `schema/` (the frozen contract).
-  `query/` must never import `cli/` and must never print.
+  `corpus.py` (scan/extract + optional event scan; the lower layer),
+  `documents.py` (metadata-only `Document`s), `index.py` (char n-gram TF-IDF,
+  RRF, per-kind gate), `model.py` (optional `model2vec` adapter + pinned
+  constants), `cache.py` (per-project payload cache), `resolution.py`
+  (candidates → one subject per project, pure), `locate.py` (locate pipeline +
+  retrieval-backed funnel targeting), `coverage.py` (coverage/absence rows),
+  `text.py` (normalization + query expansion, pure), `envelope.py`
+  (shaping/ordering only), `render.py` (envelope → text only), `schema/` (the
+  frozen contract). `query/` must never import `cli/` and must never print.
+- `corpus.py` is lower than `funnels.py`: funnels may import corpus, never the
+  reverse. Exactly one entry planner (`funnels._entry_plan`) and one path
+  assembler (`funnels._funnel_for_route`) exist; locate imports them rather than
+  forking. `query_codebase` dispatches `locate` before `_run`; `query_funnel`
+  never dispatches.
 - `src/rhumb/events.py` is the event graph: detector table, static name ladder,
   coverage counters, and event → route linking. It is envelope-agnostic — it
   returns absolute project directories and project-relative POSIX files, and the
@@ -70,6 +87,33 @@ config — do not rename it.
   stderr. The same holds for `--query`: stdout is the envelope, `-v` and text
   diagnostics are stderr, and `print_prerequisites` is stderr-only (it is
   exported, so that was an API-visible fix).
+- Retrieval absence is not one thing either. A route-shaped token is terminal:
+  a miss is `target_not_found` and never falls through to retrieval.
+  `no_results` requires a complete document space **and** vectors; otherwise it
+  is `no_results_incomplete` plus `semantic_search_limited` when the fallback was
+  lexical-only. Ambiguity is per project and lists every gated candidate
+  (`ambiguous_target`), never a forced top-1. Evidence rows keep their producing
+  analyzer; `document_builder` is only for file/framework/gap rows, and a
+  location-less gap may legitimately have `evidence: []`.
+- TanStack navigation owns three non-obvious rules: config records need array
+  ancestry plus a `label/title/name` sibling; anchors are literal `href` only
+  (`#/x` is normalized, `#fragment` is skipped); a concrete literal may match a
+  `$param` route only when the match is unique. All three are `from_path=None`
+  shared chrome (`anchor` is HIGH, config/param MEDIUM). One
+  `normalize_nav_literal` is the only nav literal normalizer.
+- File locate results require token evidence in addition to the numeric gate
+  (exact or typo-level fuzzy; long prefixes are rejected). The guard is
+  file-kind only and lives in `HybridIndex.search`; `--min-relevance` bypasses
+  it. Do not apply it to route/event semantic retrieval.
+- Query cache has a stat fast path (size/mtime/ctime) with content-hash fallback
+  and `RHUMB_NO_STAT_CACHE=1`; the one-entry index LRU is memory-only, bypassed by
+  `cache=False`/`rebuild_index=True`, and keyed by stat hashes + model + builder.
+- `query/index.py` thresholds are calibrated, never lowered at query time.
+  Recalibrate with `uv run python scripts/calibrate_relevance.py` (calibration
+  set only) and verify with `RHUMB_RUN_EVAL=1 uv run pytest -m eval -q` (separate
+  acceptance set). `score`/`relevance` are non-null exactly when retrieval
+  participated; exact-target funnel answers keep them null and keep their frozen
+  ordering.
 - Query answers must never overclaim absence. `no_path_in_graph` is the only
   reason that means the search was complete; `entries_truncated`,
   `enumeration_truncated`, and `no_path_within_max_depth` mean it was not. Caps

@@ -106,7 +106,7 @@
         "per_kind": { "type": "boolean" },
         "min_relevance": {
           "type": ["object", "number", "null"],
-          "description": "Null until retrieval lands (Wave 3)."
+          "description": "Null for exact-target answers. Retrieval: {kind: {vector: number|null, lexical: number}}, or a number when --min-relevance overrides every kind."
         },
         "scope": { "enum": ["default", "from", "all_entries"] },
         "from": { "type": ["string", "null"] },
@@ -141,10 +141,25 @@
           "type": "array",
           "items": { "type": "string" }
         },
-        "truncated": { "type": "boolean" }
+        "truncated": { "type": "boolean" },
+        "document_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Locate only: documents indexed for this project. Absent on funnel answers."
+        },
+        "documents_truncated": {
+          "type": "boolean",
+          "description": "Locate only: the per-project document cap was hit. Absent on funnel answers."
+        }
       }
     },
     "answer": {
+      "oneOf": [
+        { "$ref": "#/$defs/funnelAnswer" },
+        { "$ref": "#/$defs/locateAnswer" }
+      ]
+    },
+    "funnelAnswer": {
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -173,7 +188,50 @@
         "paths_available": { "type": "integer", "minimum": 0 },
         "confidence": { "$ref": "#/$defs/confidence" },
         "truncated": { "type": "boolean" },
-        "depth_limited": { "type": "boolean" }
+        "depth_limited": { "type": "boolean" },
+        "target_resolution": {
+          "$ref": "#/$defs/targetResolution",
+          "description": "Present only when retrieval resolved the target; exact/lexical targets omit it."
+        }
+      }
+    },
+    "locateAnswer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "query_kinds",
+        "top_k",
+        "per_kind",
+        "result_count",
+        "truncated"
+      ],
+      "properties": {
+        "kind": { "const": "locate" },
+        "query_kinds": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "top_k": { "type": "integer", "minimum": 1 },
+        "per_kind": { "type": "boolean" },
+        "result_count": { "type": "integer", "minimum": 0 },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "targetResolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "backend", "kind", "score", "relevance", "candidates"],
+      "properties": {
+        "method": { "type": "string" },
+        "backend": { "type": "string" },
+        "kind": { "enum": ["route", "event"] },
+        "score": { "type": "number" },
+        "relevance": { "type": "number" },
+        "candidates": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
       }
     },
     "routeSubject": {
@@ -256,6 +314,33 @@
           "then": {
             "properties": { "data": { "$ref": "#/$defs/eventData" } }
           }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "file" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "properties": { "data": { "$ref": "#/$defs/fileData" } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "framework" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "properties": { "data": { "$ref": "#/$defs/frameworkData" } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "kind": { "const": "gap" } },
+            "required": ["kind"]
+          },
+          "then": {
+            "properties": { "data": { "$ref": "#/$defs/gapData" } }
+          }
         }
       ]
     },
@@ -303,7 +388,11 @@
         },
         "truncated": { "type": "boolean" },
         "depth_limited": { "type": "boolean" },
-        "paths_available": { "type": "integer", "minimum": 0 }
+        "paths_available": { "type": "integer", "minimum": 0 },
+        "match": {
+          "oneOf": [{ "$ref": "#/$defs/match" }, { "type": "null" }],
+          "description": "Retrieval provenance; null for exact-target answers."
+        }
       }
     },
     "callSite": {
@@ -367,7 +456,72 @@
         },
         "truncated": { "type": "boolean" },
         "depth_limited": { "type": "boolean" },
-        "paths_available": { "type": "integer", "minimum": 0 }
+        "paths_available": { "type": "integer", "minimum": 0 },
+        "match": {
+          "oneOf": [{ "$ref": "#/$defs/match" }, { "type": "null" }],
+          "description": "Retrieval provenance; null for exact-target answers."
+        }
+      }
+    },
+    "fileData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "symbols", "imports", "match"],
+      "properties": {
+        "path": { "type": "string" },
+        "symbols": { "type": "array", "items": { "type": "string" } },
+        "imports": { "type": "array", "items": { "type": "string" } },
+        "match": { "oneOf": [{ "$ref": "#/$defs/match" }, { "type": "null" }] }
+      }
+    },
+    "frameworkData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "framework",
+        "routing_style",
+        "confidence",
+        "signals",
+        "root",
+        "package_name",
+        "match"
+      ],
+      "properties": {
+        "framework": { "type": "string" },
+        "routing_style": { "type": "string" },
+        "confidence": { "type": "string" },
+        "signals": { "type": "array", "items": { "type": "string" } },
+        "root": { "type": "string" },
+        "package_name": { "type": ["string", "null"] },
+        "match": { "oneOf": [{ "$ref": "#/$defs/match" }, { "type": "null" }] }
+      }
+    },
+    "gapData": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "message",
+        "source_file",
+        "source_line",
+        "confidence",
+        "match"
+      ],
+      "properties": {
+        "message": { "type": "string", "minLength": 1 },
+        "source_file": { "type": ["string", "null"] },
+        "source_line": { "type": ["integer", "null"], "minimum": 1 },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "match": { "oneOf": [{ "$ref": "#/$defs/match" }, { "type": "null" }] }
+      }
+    },
+    "match": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lexical_rank", "vector_rank", "rrf"],
+      "properties": {
+        "lexical_rank": { "type": ["integer", "null"], "minimum": 1 },
+        "vector_rank": { "type": ["integer", "null"], "minimum": 1 },
+        "rrf": { "type": "number" }
       }
     },
     "pathObject": {
@@ -444,12 +598,12 @@
         "source_file": { "type": "string" },
         "source_line": { "type": "integer", "minimum": 1 },
         "analyzer": {
-          "enum": ["journey_graph", "event_graph"],
-          "description": "Which capability produced this evidence row. Widened from a const in Wave 2 (additive: every Wave 1 document still validates)."
+          "enum": ["journey_graph", "event_graph", "document_builder"],
+          "description": "Which capability produced this evidence row. Widened from a const in Wave 2 and again in Wave 3 (additive: every prior document still validates)."
         },
         "method": {
           "type": "string",
-          "pattern": "^(route_definition|nav_edge:(link|navigate|nav_config|redirect|filesystem)|event_capture:(posthog|segment|firebase|custom)|event_link:(page_file|layout|component_stem))$"
+          "pattern": "^(route_definition|nav_edge:(link|navigate|nav_config|redirect|filesystem|anchor)|event_capture:(posthog|segment|firebase|custom)|event_link:(page_file|layout|component_stem)|file_document|framework_detection|journey_path|gap_record)$"
         },
         "confidence": { "$ref": "#/$defs/confidence" }
       }

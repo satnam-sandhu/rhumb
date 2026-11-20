@@ -18,7 +18,7 @@ from tests.app_fixtures import write_react_app
 
 GOLDEN = Path(__file__).parent / "golden" / "query" / "route_funnel.wave1.json"
 
-#: The only route-query paths Wave 2 may change.
+#: The only route-query paths Waves 2-3 may change.
 ALLOWED_DRIFT = {
     # Wave 2 fills the page file when derivation is provable (schema: nullable).
     "results[0].data.page_file",
@@ -26,6 +26,10 @@ ALLOWED_DRIFT = {
     # of claiming the build cannot run it at all.
     "capabilities[1].status",
     "capabilities[1].reason",
+    # Wave 3 ships retrieval, so semantic_search is skipped for an exact target
+    # in every environment (never "unavailable"; availability is per query).
+    "capabilities[2].status",
+    "capabilities[2].reason",
 }
 
 
@@ -62,3 +66,18 @@ def test_route_envelope_only_changes_the_allowlisted_paths(tmp_path: Path) -> No
     )
     # The allowlisted changes must actually happen; a silent revert is drift too.
     assert drift == ALLOWED_DRIFT
+
+
+def test_wave1_golden_still_validates_against_the_current_schema() -> None:
+    """Additive schema changes must keep every old document valid."""
+    from importlib import resources
+
+    import jsonschema
+
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
+    schema = json.loads(
+        resources.files("rhumb.query")
+        .joinpath("schema", "query-envelope.v1.json")
+        .read_text(encoding="utf-8")
+    )
+    jsonschema.validate(golden, schema)

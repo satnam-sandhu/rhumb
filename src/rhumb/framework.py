@@ -50,11 +50,14 @@ def project_root_for_file(
     than string prefixes. Returns an absolute directory — callers that need the
     envelope form (``"."`` for the scan root) must map it themselves.
     """
-    resolved = Path(file).resolve()
-    root = Path(scan_root).resolve()
+    # `resolve()` dereferences every path, which on Windows costs a syscall per
+    # file and dominated the event scan on a real 450-file repo. Corpus paths and
+    # detection roots are already absolute, so normalize lexically instead.
+    resolved = Path(os.path.abspath(file))
+    root = Path(os.path.abspath(scan_root))
     best: Path | None = None
     for detection in detections:
-        directory = resolve_project_dir(root, detection.root).resolve()
+        directory = Path(os.path.abspath(resolve_project_dir(root, detection.root)))
         if not resolved.is_relative_to(directory):
             continue
         if best is None or len(directory.parts) > len(best.parts):

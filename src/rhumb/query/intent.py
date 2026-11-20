@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Sequence
 
 from rhumb.journeys.types import RouteNode
+from rhumb.query.envelope import IMPLEMENTED_INTENTS
 from rhumb.query.text import normalize_tokens
 
 #: A route-ish token in free text: starts with ``/`` after a word boundary.
@@ -48,9 +49,8 @@ DEFAULT_INTENT_CONFIDENCE = 0.5
 KEYWORD_INTENT_CONFIDENCE = 0.9
 EXPLICIT_INTENT_CONFIDENCE = 1.0
 
-#: Intents this build can actually answer. Everything else returns an explicit
-#: unavailable-capability envelope instead of a guess.
-IMPLEMENTED_INTENTS = frozenset({"funnel"})
+#: ``IMPLEMENTED_INTENTS`` lives in ``envelope`` so the dispatch gate and the
+#: capability report can never disagree. Re-exported here for Wave 1 importers.
 
 _TRAILING_PUNCTUATION = ".,;:!?)]}'\""
 

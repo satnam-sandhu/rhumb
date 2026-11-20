@@ -101,9 +101,12 @@ rhumb ./my-app --instrument
 
 Stdout is only the JSON envelope when you use `--journey` (verbose detail goes to stderr).
 
-### Query mode (Wave 2: routes and events)
+### Query mode (routes, events, and locate)
 
 ```bash
+# Optional semantic backend (lexical-only still works without it)
+pip install "rhumb[query]"
+
 # What leads to this route?
 rhumb ./my-app --query "what leads to /checkout?"
 
@@ -125,6 +128,14 @@ rhumb ./my-app --target /checkout --scope from --from /cart
 
 # CI: fail when there is no funnel
 rhumb ./my-app --query "what leads to /nonexistent" --fail-on-empty   # exit 3
+
+# Where is this concept? (Wave 3 locate: routes, events, files, gaps, framework)
+rhumb ./my-app --query "where is auth handled?"
+rhumb ./my-app --query "chekout" --kind route --top-k 3
+rhumb ./my-app --query "where is analytics" --kind file
+
+# A vague funnel target resolves without an LLM
+rhumb ./my-app --query "my activation event is user paying"
 ```
 
 Every query returns one envelope (`schema_version: "1"`) with
@@ -168,11 +179,30 @@ Four rules worth knowing:
 - **Caps are per project.** `--top-k` limits what is shown; `paths_available`
   reports how many were found. Neither silently drops an answer.
 
-Wave 2 does not embed anything or call a model, so "user paying" is an honest
-miss rather than a guess — semantic target resolution is Wave 3. `--intent locate`
-(and the other non-funnel intents) return an envelope that reports the missing
-capability instead of guessing. The contract and its deliberate deviations from
-the planning docs live in
+Wave 3 adds local retrieval: char n-gram TF-IDF always, plus pinned `model2vec`
+vectors when the `query` extra is installed. Results pass a **per-kind absolute
+relevance gate**; fusion only decides order. There is no LLM, no hosted
+inference, and the only network access is the one-time model download (skip it
+with `--offline`; fail instead of falling back with `--require-vectors`).
+
+- **No forced top-1.** A miss returns `results: []` plus `no_results`, or
+  `no_results_incomplete` when vectors, the event scan, or the document index
+  was incomplete. `semantic_search_limited` says the fallback was lexical-only.
+- **Route tokens are terminal.** `what leads to /chekout?` is
+  `target_not_found`, not a semantic guess. Retrieval is for free text.
+- **Ambiguity is listed, not collapsed.** `ambiguous_target` carries every gated
+  candidate; narrow it with `--kind`, `--event`, or `--target`.
+- **Target resolution is auditable.** A retrieval-resolved funnel carries
+  `answer.target_resolution` and per-result `data.match` ranks.
+- **Calibrated, not tuned at query time.** Thresholds live in
+  `src/rhumb/query/index.py`; `scripts/calibrate_relevance.py` recalibrates the
+  calibration set only, and `RHUMB_RUN_EVAL=1 uv run pytest -m eval -q` runs the
+  separate acceptance set. The current sample is small, so thresholds are marked
+  provisional in `docs/wave-3-eval.md`.
+
+`--intent architecture|impact|runtime` still returns an envelope that reports the
+missing capability instead of guessing. The contract and its deliberate
+deviations from the planning docs live in
 [`src/rhumb/query/schema/README.md`](./src/rhumb/query/schema/README.md).
 
 ---
@@ -218,6 +248,24 @@ for path in result["data"]["funnels"]["/checkout"]:
 
 # Target parsed from text (rules only — no model)
 payload = query_codebase("./my-app", "what leads to /checkout?")
+```
+
+### Query: locate
+
+```python
+from rhumb import query_locate
+
+payload = query_locate(
+    "./my-app",
+    "where is auth handled?",
+    kinds=["file", "route"],   # optional; default is every locate kind
+    top_k=5,
+    per_kind=False,
+)
+payload["answer"]                  # {kind: "locate", result_count, ...}
+for result in payload["results"]:
+    print(result["kind"], result["title"], result["score"], result["relevance"])
+    print(result["data"].get("match"))   # lexical/vector ranks + RRF
 ```
 
 ### Query: funnel from an event

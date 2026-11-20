@@ -29,9 +29,10 @@ from rhumb.journeys.paths import (
 from rhumb.journeys.registry import get_extractor
 from rhumb.journeys.route_files import page_file_for_route
 from rhumb.journeys.types import JourneyGraph, NavEdge, RouteNode
+from rhumb.query import corpus as corpus_mod
+from rhumb.query import coverage as cov
 from rhumb.query import envelope as env
 from rhumb.query.intent import (
-    IMPLEMENTED_INTENTS,
     EventNames,
     ProjectRoutes,
     classify,
@@ -85,6 +86,7 @@ class _ProjectFunnel:
     reason: str | None
     plan: EntryPlan
     missing_evidence: bool = False
+    gap_count: int = 0
 
 
 def query_funnel(
@@ -145,13 +147,23 @@ def query_codebase(
     route: str | None = None,
     event: str | None = None,
     event_calls: Sequence[str] = (),
+    kinds: Sequence[str] | None = None,
+    min_relevance: float | None = None,
+    per_kind: bool = False,
+    model: str | None = None,
+    offline: bool = False,
+    require_vectors: bool = False,
+    cache: bool = True,
+    rebuild_index: bool = False,
+    diagnostics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resolve an intent + target from text, then answer it.
 
     ``route`` / ``event`` are explicit target overrides for the CLI; they do not
-    add a second query grammar. Free text resolves a route token first, then an
-    event name — a query with neither still returns an envelope carrying an
-    ``event_not_found`` (or ``_incomplete``) row rather than raising.
+    add a second query grammar. A route-shaped token is terminal: a miss is
+    ``target_not_found`` and never falls through to retrieval. Free text tries
+    the Wave 2 exact event ladder first (no model, no documents), then hybrid
+    retrieval.
     """
     resolution = classify(query, explicit_intent=intent, explicit_target=route)
     caps = Caps(
@@ -162,8 +174,37 @@ def query_codebase(
         max_entries=max_entries,
     )
     _validate(scope=scope, caps=caps)
+    _validate_retrieval(kinds=kinds, min_relevance=min_relevance)
+    calls = _normalize_event_calls(event_calls)
 
-    if resolution.intent not in IMPLEMENTED_INTENTS:
+    if resolution.intent == "locate":
+        if route is not None or event is not None:
+            raise ValueError("locate does not take an explicit route or event target")
+        from rhumb.query.locate import query_locate
+
+        return query_locate(
+            path,
+            query,
+            top_k=top_k,
+            per_kind=per_kind,
+            kinds=kinds,
+            min_relevance=min_relevance,
+            model=model,
+            offline=offline,
+            require_vectors=require_vectors,
+            cache=cache,
+            rebuild_index=rebuild_index,
+            scope=scope,
+            from_route=from_route,
+            max_depth=max_depth,
+            max_paths_per_entry=max_paths_per_entry,
+            max_paths_total=max_paths_total,
+            max_entries=max_entries,
+            event_calls=calls,
+            diagnostics=diagnostics,
+        )
+
+    if resolution.intent not in env.IMPLEMENTED_INTENTS:
         return _unavailable_intent(
             path=path,
             query=query,
@@ -180,27 +221,160 @@ def query_codebase(
     target_route = resolution.target
     target_event = event
 
-    if target_route is None and target_event is None:
-        if query is None:
-            raise ValueError(
-                "no route target found in the query; name a /route or pass --target ROUTE"
-            )
-        # No route token: treat the whole query as an event target. Resolution
-        # stays exact/casefold/normalized, so "user paying" is an honest miss.
-        target_event = query
+    if target_route is not None:
+        _check_kind(kinds, "route")
+        return _run(
+            path=path,
+            route=target_route,
+            event=None,
+            event_calls=calls,
+            query=query,
+            intent=resolution.intent,
+            intent_confidence=resolution.confidence,
+            scope=scope,
+            from_route=from_route,
+            caps=caps,
+        )
 
+    if target_event is not None:
+        _check_kind(kinds, "event")
+        return _run(
+            path=path,
+            route=None,
+            event=target_event,
+            event_calls=calls,
+            query=query,
+            intent=resolution.intent,
+            intent_confidence=resolution.confidence,
+            scope=scope,
+            from_route=from_route,
+            caps=caps,
+        )
+
+    if query is None:
+        raise ValueError(
+            "no route target found in the query; name a /route or pass --target ROUTE"
+        )
+    if kinds is not None:
+        unsupported = set(kinds) - {"route", "event"}
+        if unsupported:
+            raise ValueError(
+                "a funnel target is a route or an event; --kind "
+                + ", ".join(sorted(unsupported))
+                + " only applies to locate"
+            )
+
+    # Free text: keep the Wave 2 exact/casefold/normalized event ladder first.
+    corpus = corpus_mod.build(path, need_events=True, event_calls=calls)
+    names = _event_names(corpus)
+    lexical = resolve_event_target(query, names)
+    if lexical.matches or lexical.ambiguous:
+        _check_kind(kinds, "event")
+        return _run(
+            path=path,
+            route=None,
+            event=query,
+            event_calls=calls,
+            query=query,
+            intent=resolution.intent,
+            intent_confidence=resolution.confidence,
+            scope=scope,
+            from_route=from_route,
+            caps=caps,
+            prepared=corpus,
+        )
+
+    from rhumb.query.locate import funnel_miss_envelope, retrieve_for_funnel
+
+    run, resolved = retrieve_for_funnel(
+        path,
+        query,
+        kinds=kinds,
+        min_relevance=min_relevance,
+        model=model,
+        offline=offline,
+        require_vectors=require_vectors,
+        cache=cache,
+        rebuild_index=rebuild_index,
+        caps=caps,
+        event_calls=calls,
+        prepared=corpus,
+        diagnostics=diagnostics,
+    )
+    if not resolved.subjects:
+        return funnel_miss_envelope(
+            run=run,
+            resolved=resolved,
+            query=query,
+            scope=scope,
+            from_route=from_route,
+            caps=caps,
+            kinds=kinds,
+            event_calls=calls,
+        )
+
+    subject = resolved.subjects[0]
     return _run(
         path=path,
-        route=target_route if target_event is None else None,
-        event=target_event,
-        event_calls=_normalize_event_calls(event_calls),
+        route=subject.title if subject.kind == "route" else None,
+        event=subject.title if subject.kind == "event" else None,
+        event_calls=calls,
         query=query,
         intent=resolution.intent,
         intent_confidence=resolution.confidence,
         scope=scope,
         from_route=from_route,
         caps=caps,
+        prepared=run.corpus,
+        retrieval=subject,
+        backend=run.backend,
+        model_payload=run.encoder_info.payload() if run.encoder_info else None,
     )
+
+
+def _event_names(corpus: corpus_mod.Corpus) -> list[EventNames]:
+    scan = corpus.event_scan
+    if scan is None:
+        return []
+    root_by_dir = {
+        graph.project_root.resolve(): env.project_root_for(
+            graph.project_root, corpus.scan_root
+        )
+        for graph in corpus.graphs
+    }
+    return [
+        EventNames(project=root_by_dir[index.project_root.resolve()], names=index.names())
+        for index in scan.indexes
+        if index.project_root.resolve() in root_by_dir
+    ]
+
+
+def _validate_retrieval(
+    *,
+    kinds: Sequence[str] | None,
+    min_relevance: float | None,
+) -> None:
+    if min_relevance is not None and not 0.0 <= min_relevance <= 1.0:
+        raise ValueError("min_relevance must be between 0 and 1")
+    if kinds is not None:
+        from rhumb.query.documents import DOCUMENT_KINDS
+
+        unknown = sorted(set(kinds) - set(DOCUMENT_KINDS))
+        if unknown:
+            raise ValueError(
+                "unknown result kind(s): "
+                + ", ".join(unknown)
+                + " (expected "
+                + ", ".join(DOCUMENT_KINDS)
+                + ")"
+            )
+
+
+def _check_kind(kinds: Sequence[str] | None, expected: str) -> None:
+    if kinds is not None and expected not in set(kinds):
+        raise ValueError(
+            f"the explicit target is a {expected}, but --kind excludes {expected}"
+        )
 
 
 def _normalize_event_calls(event_calls: Sequence[str]) -> tuple[str, ...]:
@@ -234,14 +408,23 @@ def _run(
     scope: str,
     from_route: str | None,
     caps: Caps,
+    prepared: corpus_mod.Corpus | None = None,
+    retrieval: Any | None = None,
+    backend: str = env.BACKEND_JOURNEY_GRAPH,
+    model_payload: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     _validate(scope=scope, caps=caps)
     if scope == "from" and not from_route:
         raise ValueError("--scope from requires --from ROUTE")
 
-    context = run_prerequisites(Path(path))
-    scan_root = context.project_path
-    graphs = extract_journeys(context, build_paths=False)
+    if prepared is not None:
+        context = prepared.context
+        scan_root = prepared.scan_root
+        graphs = list(prepared.graphs)
+    else:
+        context = run_prerequisites(Path(path))
+        scan_root = context.project_path
+        graphs = extract_journeys(context, build_paths=False)
 
     models = [
         _ProjectModel(
@@ -306,6 +489,10 @@ def _run(
             scope=scope,
             from_route=entry_from,
             caps=caps,
+            scan=prepared.event_scan if prepared is not None else None,
+            retrieval=retrieval,
+            backend=backend,
+            model_payload=model_payload,
         )
 
     if target is None:
@@ -340,6 +527,11 @@ def _run(
         funnel = _funnel_for_route(model=model, route=match.route, plan=plan, caps=caps)
         project_funnels.append((model, funnel))
         page_file, _ = page_file_for_route(match.route, model.graph.project_root)
+        matched = (
+            retrieval is not None
+            and retrieval.project_root == model.root
+            and retrieval.title == match.route.url_path
+        )
         results.append(
             env.route_result(
                 route=funnel.route,
@@ -351,6 +543,9 @@ def _run(
                 paths_available=funnel.paths_available,
                 evidence=funnel.evidence,
                 page_file=page_file,
+                score=retrieval.score if matched else None,
+                relevance=retrieval.relevance if matched else None,
+                match=_match_payload(retrieval) if matched else None,
             )
         )
         unresolved.extend(_unresolved_for(funnel=funnel, plan=plan, caps=caps))
@@ -364,7 +559,11 @@ def _run(
             )
         )
 
-    answer_payload = _answer_payload(target, project_funnels) if project_funnels else None
+    answer_payload = (
+        _answer_payload(target, project_funnels, retrieval=retrieval, backend=backend)
+        if project_funnels
+        else None
+    )
 
     projects = [
         env.project_block(
@@ -382,6 +581,18 @@ def _run(
         query=query,
         intent=intent,
         intent_confidence=intent_confidence,
+        backend=backend if retrieval is not None else env.BACKEND_JOURNEY_GRAPH,
+        model=model_payload if retrieval is not None else None,
+        semantic_search=(
+            ("skipped", "no retrieval for an exact target")
+            if retrieval is None
+            else (
+                "used",
+                "model2vec+lexical"
+                if backend == env.BACKEND_MODEL2VEC
+                else "lexical-only: model2vec not installed",
+            )
+        ),
         filters=env.filters_payload(
             scope=scope,
             from_route=entry_from,
@@ -421,9 +632,13 @@ def _event_envelope(
     scope: str,
     from_route: str | None,
     caps: Caps,
+    scan: EventScan | None = None,
+    retrieval: Any | None = None,
+    backend: str = env.BACKEND_JOURNEY_GRAPH,
+    model_payload: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Answer a funnel question whose target is an analytics event."""
-    scan: EventScan = extract_events(context, event_calls=event_calls)
+    scan = scan if scan is not None else extract_events(context, event_calls=event_calls)
     plan_by_root = {model.root: plan for model, plan in zip(models, plans)}
     model_by_root = {model.root: model for model in models}
     index_by_root = {
@@ -542,6 +757,11 @@ def _event_envelope(
                 )
             )
 
+        matched = (
+            retrieval is not None
+            and retrieval.project_root == match.project
+            and retrieval.title == match.name
+        )
         results.append(
             env.event_result(
                 name=match.name,
@@ -561,6 +781,9 @@ def _event_envelope(
                 depth_limited=depth_limited,
                 paths_available=paths_available,
                 evidence=evidence,
+                score=retrieval.score if matched else None,
+                relevance=retrieval.relevance if matched else None,
+                match=_match_payload(retrieval) if matched else None,
             )
         )
         answered.append(
@@ -576,7 +799,7 @@ def _event_envelope(
             )
         )
 
-    _coverage_rows(
+    cov.coverage_rows(
         scan,
         unresolved,
         {index.project_root: root for root, index in index_by_root.items()},
@@ -598,6 +821,9 @@ def _event_envelope(
             confidence=_weakest([item[5] for item in answered]),
             truncated=any(item[6] for item in answered),
             depth_limited=any(item[7] for item in answered),
+            target_resolution=(
+                retrieval.target_resolution(backend) if retrieval is not None else None
+            ),
         )
 
     projects = [
@@ -616,6 +842,18 @@ def _event_envelope(
         query=query,
         intent=intent,
         intent_confidence=intent_confidence,
+        backend=backend if retrieval is not None else env.BACKEND_JOURNEY_GRAPH,
+        model=model_payload if retrieval is not None else None,
+        semantic_search=(
+            ("skipped", "no retrieval for an exact target")
+            if retrieval is None
+            else (
+                "used",
+                "model2vec+lexical"
+                if backend == env.BACKEND_MODEL2VEC
+                else "lexical-only: model2vec not installed",
+            )
+        ),
         filters=env.filters_payload(
             scope=scope,
             from_route=from_route,
@@ -646,33 +884,8 @@ def _coverage_rows(
     unresolved: list[dict[str, Any]],
     root_by_path: Mapping[Path, str],
 ) -> None:
-    """Disclose scan gaps once per project, so no answer hides lost coverage."""
-    for index in scan.indexes:
-        reasons = index.coverage.reasons()
-        if not reasons:
-            continue
-        detail = ", ".join(f"{count} {reason}" for reason, count in reasons.items())
-        unresolved.append(
-            env.unresolved_row(
-                kind="event_scan_incomplete",
-                project_root=root_by_path.get(index.project_root),
-                message=(
-                    f"event scan coverage is incomplete ({detail}); "
-                    "an absent event name is not proof of absence"
-                ),
-            )
-        )
-    if scan.unassigned_files:
-        unresolved.append(
-            env.unresolved_row(
-                kind="unassigned",
-                project_root=None,
-                message=(
-                    f"{len(scan.unassigned_files)} source file(s) are outside every "
-                    "detected project and were not scanned for events"
-                ),
-            )
-        )
+    """Backwards-compatible delegate: coverage rows live in ``query.coverage``."""
+    cov.coverage_rows(scan, unresolved, root_by_path)
 
 
 def _event_not_found_row(scan: EventScan, event: str) -> dict[str, Any]:
@@ -729,6 +942,9 @@ def _unavailable_intent(
         query=query,
         intent=intent,
         intent_confidence=intent_confidence,
+        backend=env.BACKEND_JOURNEY_GRAPH,
+        model=None,
+        semantic_search=("skipped", "no retrieval for this intent"),
         filters=env.filters_payload(
             scope=scope,
             from_route=normalize_target(from_route) if from_route else None,
@@ -900,6 +1116,7 @@ def _funnel_for_route(
         reason=reason,
         plan=plan,
         missing_evidence=missing_evidence,
+        gap_count=len(model.graph.gaps),
     )
 
 
@@ -1007,7 +1224,12 @@ def _absence_reason(
 def _absence_message(reason: str, funnel: _ProjectFunnel, caps: Caps) -> str:
     target = funnel.route.url_path
     if reason == "no_inbound_edges":
-        return f"no inbound navigation edge targets {target}"
+        suffix = (
+            f"; this project has {funnel.gap_count} extraction gap(s) (see gaps)"
+            if funnel.gap_count
+            else ""
+        )
+        return f"no extracted inbound navigation edge targets {target}{suffix}"
     if reason == "entries_truncated":
         return (
             f"checked {funnel.plan.considered} of {funnel.plan.total} entry routes; "
@@ -1075,6 +1297,9 @@ def _unresolved_for(
 def _answer_payload(
     target: str,
     project_funnels: Sequence[tuple[_ProjectModel, _ProjectFunnel]],
+    *,
+    retrieval: Any | None = None,
+    backend: str = env.BACKEND_JOURNEY_GRAPH,
 ) -> dict[str, Any]:
     path_count = sum(funnel.path_count for _, funnel in project_funnels)
     paths_available = sum(funnel.paths_available for _, funnel in project_funnels)
@@ -1087,7 +1312,20 @@ def _answer_payload(
         confidence=confidence,
         truncated=any(funnel.truncated for _, funnel in project_funnels),
         depth_limited=any(funnel.depth_limited for _, funnel in project_funnels),
+        target_resolution=(
+            retrieval.target_resolution(backend) if retrieval is not None else None
+        ),
     )
+
+
+def _match_payload(retrieval: Any | None) -> dict[str, Any] | None:
+    if retrieval is None:
+        return None
+    return {
+        "lexical_rank": retrieval.lexical_rank,
+        "vector_rank": retrieval.vector_rank,
+        "rrf": round(retrieval.rrf, 6),
+    }
 
 
 def _gaps_for(graph: JourneyGraph) -> Iterable[dict[str, Any]]:

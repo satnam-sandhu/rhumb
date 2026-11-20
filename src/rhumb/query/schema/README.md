@@ -22,16 +22,16 @@ If a later wave changes the contract, change the schema and record it here.
 
 ## Vocabulary
 
-| Field | Values in Wave 2 |
+| Field | Values in Wave 3 |
 |---|---|
-| `backend` | `journey_graph` (later: `lexical`, `model2vec+lexical`) |
-| `intent` | `funnel` (recognised but unavailable: `locate`, `architecture`, `impact`, `runtime`) |
+| `backend` | `journey_graph` (exact funnel), `lexical`, `model2vec+lexical` |
+| `intent` | `funnel`, `locate` (recognised but unavailable: `architecture`, `impact`, `runtime`) |
 | `capabilities[].status` | `used`, `skipped`, `unavailable`, `failed` |
 | `capabilities[].id` | `journey_graph`, `event_graph`, `semantic_search`, `code_graph`, `runtime_validation` |
-| `results[].kind` | `route`, `event` (later: `journey`, `file`, `gap`, `framework`) |
-| `unresolved[].kind` | `target_not_found`, `ambiguous_target`, `no_inbound_edges`, `entries_truncated`, `enumeration_truncated`, `no_path_within_max_depth`, `no_path_in_graph`, `missing_edge_evidence`, `framework_not_registered`, `capability`, `event_not_found`, `event_not_found_incomplete`, `event_unlinked`, `event_scan_incomplete`, `unassigned` |
-| `evidence[].analyzer` | `journey_graph`, `event_graph` |
-| `evidence[].method` | `route_definition`, `nav_edge:<kind>`, `event_capture:<detector>`, `event_link:<method>` |
+| `results[].kind` | `route`, `event`, `file`, `framework`, `gap` (no `journey` kind in Wave 3) |
+| `unresolved[].kind` | `target_not_found`, `ambiguous_target`, `no_inbound_edges`, `entries_truncated`, `enumeration_truncated`, `no_path_within_max_depth`, `no_path_in_graph`, `missing_edge_evidence`, `framework_not_registered`, `capability`, `event_not_found`, `event_not_found_incomplete`, `event_unlinked`, `event_scan_incomplete`, `unassigned`, `no_results`, `no_results_incomplete`, `semantic_search_limited`, `kind_hint_unmet`, `index_truncated` |
+| `evidence[].analyzer` | `journey_graph`, `event_graph`, `document_builder` |
+| `evidence[].method` | `route_definition`, `nav_edge:<kind>` (`link`, `navigate`, `nav_config`, `redirect`, `filesystem`, `anchor`), `event_capture:<detector>`, `event_link:<method>`, `file_document`, `framework_detection`, `journey_path`, `gap_record` |
 | `data.links[].method` | `page_file`, `layout`, `component_stem` |
 | `data.call_sites[].detector` | `posthog`, `segment`, `firebase`, `custom` |
 | `filters.event_calls` | optional; present only when non-empty |
@@ -47,8 +47,10 @@ If a later wave changes the contract, change the schema and record it here.
 2. **`counts` is per-kind only** (`{"route": n}`). Total path counts live in
    `answer.path_count` / `answer.paths_available`, because `path` is not a
    result kind.
-3. **No `score`-desc ordering yet.** `score` and `relevance` are `null` until
-   retrieval lands (Wave 3); results sort by `(kind, project_root, title, id)`.
+3. **`score`-desc ordering applies only when retrieval participated.** Exact
+   targets keep `score`/`relevance` `null` and the frozen Wave 1 ordering
+   `(kind, project_root, title, id)`. Locate and retrieval-resolved funnels sort
+   by `score` desc, then the same key (see deviation 29).
 4. **Added keys** required by the platform plan but absent from §9:
    `intent`, `intent_confidence`, `capabilities`, `rhumb_version`,
    `answer.paths_available`, `projects[].total_entries`, `results[].data.truncated`,
@@ -194,6 +196,91 @@ are genuinely distinct starting points.
 Every hop whose evidence includes a `from_path is None` edge is marked
 `"shared_chrome": true`, and the text renderer appends `[shared chrome]`. Read
 that flag before believing the first step of a path is page-specific.
+
+## Wave 3 deviations (locate + retrieval)
+
+21. **`answer` is a `oneOf` (`funnelAnswer` | `locateAnswer`), still
+    `schema_version: "1"`.** A funnel answer keeps its exact shape, so every
+    older document remains valid; `tests/test_query_contract_drift.py` validates
+    the Wave 1 golden against the updated schema. `target_resolution` is an
+    optional key on `funnelAnswer`, present only when retrieval resolved the
+    subject.
+22. **Locate adds `file`, `framework`, and `gap` result kinds, not `journey`.**
+    A journey document duplicates a route document's paths, and path
+    enumeration already hangs off route/event results. `--kind journey` is
+    rejected with the supported-kind list.
+23. **Retrieval evidence policy.** Retrieval never invents evidence rows.
+    Route/event hits keep the producing analyzer (`journey_graph` /
+    `event_graph`) and method (`route_definition`, `event_capture:<detector>`);
+    `document_builder` is reserved for `file_document`,
+    `framework_detection`, and `gap_record`. A location-less gap may carry
+    `evidence: []`; its `data` still names the message and (when known) source.
+    Retrieval ranks live in `data.match` and `answer.target_resolution`.
+24. **`filters.min_relevance` has an exact retrieval shape.**
+    `{kind: {vector: float|null, lexical: float}}`, or a plain number when
+    `--min-relevance` overrides every kind. `vector` is `null` when the backend
+    is lexical-only. Exact-target funnels keep `null`.
+25. **`projects[].document_count` / `documents_truncated` are locate-only.**
+    Funnel project blocks never carry them (drift guard).
+26. **Absence has three more words, and they are not interchangeable.**
+    `no_results` requires a complete document space **and** vectors;
+    `no_results_incomplete` is used otherwise; `semantic_search_limited` says
+    the search was lexical-only. `index_truncated` reports the per-project
+    document cap. None of these may accompany `target_not_found*`.
+27. **Ambiguity is per project and uncapped.** `ambiguous_target.candidates`
+    lists every gated candidate id for that project, matching Wave 2's complete
+    candidate set. A kind hint that finds no candidate of that kind emits
+    `kind_hint_unmet` and does not answer with the other kind.
+28. **Locate attaches funnels at `scope="default"` by default.**
+    `--scope all_entries` still works, but locate trades path breadth for
+    latency; exact funnels keep `all_entries` as their default.
+29. **Ordering.** `sort_results` uses score desc only when any result has a
+    score; the tie-break keeps `project_root` (kind, project, title, id).
+    Display values are rounded to 4 dp; the gate uses unrounded values.
+30. **`semantic_search` is reported per call site, never by a default.**
+    `capability_rows` requires the pair. Exact funnels: `skipped` /
+    `"no retrieval for an exact target"` in every environment (installed extras
+    do not change a pinned route answer). Unavailable intents: `skipped` /
+    `"no retrieval for this intent"`. Locate and retrieval-resolved funnels:
+    `used` (and required for funnels); lexical-only locate uses
+    `"lexical-only: model2vec not installed"`. `unavailable` is reserved for
+    `--require-vectors` without the extra, which exits 1 and therefore produces
+    no envelope.
+31. **Char n-gram TF-IDF, not BM25.** The platform plan says "BM25"; the
+    acceptance set includes typos (`chekout`), where character n-grams are the
+    mechanism that works. Lexical and vector scores have separate threshold
+    tables because they are different scales; the gate is
+    `vector >= vector[kind] OR lexical >= lexical[kind]`.
+32. **Route tokens are terminal.** A `/path` token that misses is
+    `target_not_found` (a proof under the exact ladder) and never falls through
+    to retrieval. Retrieval is for free text only.
+
+## Wave 3.5 deviations (real-repo navigation hardening)
+
+33. **`anchor` joins the nav-edge vocabulary.** JSX `<a href="/x">` and
+    `href="#/x"` produce `kind="anchor"` edges, `from_path=None` (shared chrome),
+    `confidence=HIGH` for a literal. The evidence method regex gained `anchor`;
+    this is additive and old documents still validate.
+34. **Nav config and param-matched edges are shared chrome, `MEDIUM`.**
+    `{label, to}` records inside arrays (including objects nested inside an
+    array element, such as `AGENTS[i].parent`) produce `nav_config` edges.
+    Concrete literals that match a `$param` route are rewritten to the pattern
+    (`/agent/helix_orchestrator` → `/agent/$agentId`) at `MEDIUM`. No route
+    attribution is invented.
+35. **File admission requires token evidence, in addition to the numeric
+    threshold.** A `file` result is admissible only if the query shares a token
+    with `Document.text` (exact, or a typo-level fuzzy match). A long prefix
+    (`marketing` vs `market`) is not evidence. This applies to both lexical and
+    vector file hits. `filters.min_relevance` still reports the numeric gate;
+    a numeric `--min-relevance` override bypasses the token guard. This is a
+    deliberate deviation from "the envelope reproduces its gate exactly".
+36. **`--journey` output can grow on real TanStack apps.** Config arrays,
+    anchors, and param matching add edges/ends; the `--journey` schema is
+    unchanged. Goldens only change if a fixture contains those patterns (the
+    Wave 3.5 fixture is deliberately outside `FIXTURES`).
+37. **Absence wording carries the gap count.** `no_inbound_edges` messages now
+    add `; this project has N extraction gap(s) (see gaps)`. The `kind` is
+    unchanged, so absence semantics stay honest.
 
 ## Forward-binding rules for later waves
 

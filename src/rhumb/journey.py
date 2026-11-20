@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import Mapping
@@ -146,6 +147,10 @@ def _print_graph_verbose(label: str, graph: JourneyGraph) -> None:
     if graph.meta:
         meta = ", ".join(f"{k}={v}" for k, v in graph.meta.items())
         print(f"  meta: {meta}", file=sys.stderr)
+    if graph.edges:
+        kinds = Counter(edge.kind for edge in graph.edges)
+        detail = ", ".join(f"{kind}={count}" for kind, count in sorted(kinds.items()))
+        print(f"  edges: {len(graph.edges)} ({detail})", file=sys.stderr)
 
     by_end = end_route_map(graph)
     if by_end:

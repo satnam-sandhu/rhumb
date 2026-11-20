@@ -21,6 +21,7 @@ layer maps them with ``query.envelope.project_root_for``.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
@@ -213,10 +214,24 @@ _DETECTOR_MARKERS: tuple[str, ...] = tuple(
 )
 
 
+_MODULE_IMPORT = re.compile(
+    r"""(?:from\s*|require\s*\(\s*|import\s*\(\s*|import\s+)['"]([^'"]+)['"]"""
+)
+
+
 def _may_contain_event(text: str, custom_calls: Sequence[str]) -> bool:
+    """Cheap gate before parsing: the SDK must be *imported*, not merely named.
+
+    A marketing page that links to ``/integrations/posthog/connect`` or says
+    "captured yet" cannot produce an event. Parsing those files was the dominant
+    cost on a real 450-file app and could turn a prose file into a coverage
+    failure.
+    """
+    for module in _MODULE_IMPORT.findall(text):
+        lowered = module.lower()
+        if any(marker in lowered for marker in _DETECTOR_MARKERS):
+            return True
     lowered = text.lower()
-    if any(marker in lowered for marker in _DETECTOR_MARKERS):
-        return True
     return any(call.lower() in lowered for call in custom_calls)
 
 
@@ -280,8 +295,15 @@ def extract_events(
             continue
 
         try:
-            text = path.read_text(encoding="utf-8")
+            data = path.read_bytes()
+            text = data.decode("utf-8")
         except UnicodeDecodeError:
+            # A non-UTF-8 file can only be an event-coverage gap if it plausibly
+            # imports a detector. A prose/asset file with one bad byte is not.
+            if not _may_contain_event(
+                data.decode("utf-8", errors="replace"), custom_calls
+            ):
+                continue
             counters["parse_failures"] += 1
             continue
         except OSError:

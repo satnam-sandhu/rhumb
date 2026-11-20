@@ -1,0 +1,20 @@
+[
+  {"query": "user paying", "kind": "event", "expected": ["payment_completed"], "top_k": 1},
+  {"query": "payment completed", "kind": "event", "expected": ["payment_completed"], "top_k": 1},
+  {"query": "purchase finished", "kind": "event", "expected": ["purchase_completed"], "top_k": 1},
+  {"query": "cart viewed", "kind": "event", "expected": ["cart_viewed"], "top_k": 1},
+  {"query": "signed in", "kind": "event", "expected": ["signin_viewed"], "top_k": 1},
+  {"query": "app started", "kind": "event", "expected": ["app_started"], "top_k": 1},
+  {"query": "layout loaded", "kind": "event", "expected": ["layout_viewed"], "top_k": 1},
+  {"query": "chekout", "kind": "route", "expected": ["/checkout"], "top_k": 1},
+  {"query": "shopping cart page", "kind": "route", "expected": ["/cart"], "top_k": 1},
+  {"query": "sign in screen", "kind": "route", "expected": ["/signin"], "top_k": 1},
+  {"query": "orders page", "kind": "route", "expected": ["/orders"], "top_k": 1},
+  {"query": "analytics wrapper", "kind": "file", "expected": ["src/lib/analytics.ts"], "top_k": 3},
+  {"query": "event name constants", "kind": "file", "expected": ["src/lib/events.ts"], "top_k": 3},
+  {"query": "checkout page component", "kind": "file", "expected": ["src/pages/Checkout.tsx"], "top_k": 3},
+  {"query": "cart page component", "kind": "file", "expected": ["src/pages/Cart.tsx"], "top_k": 3},
+  {"query": "kubernetes deployment", "kind": null, "expected": [], "top_k": 5},
+  {"query": "quantum flux capacitor", "kind": null, "expected": [], "top_k": 5},
+  {"query": "invoice reconciliation", "kind": null, "expected": [], "top_k": 5}
+]

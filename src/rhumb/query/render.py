@@ -37,7 +37,7 @@ def render(payload: Mapping[str, Any]) -> str:
         failing = [
             capability
             for capability in capabilities
-            if capability.get("required") and capability.get("status") != "used"
+            if capability.get("status") == "unavailable"
         ]
         if failing:
             capability = failing[0]
@@ -53,6 +53,9 @@ def render(payload: Mapping[str, Any]) -> str:
             lines.append(f"{_label(row)}: {row['message']}")
         lines.append(FOOTER)
         return "\n".join(lines)
+
+    if answer.get("kind") == "locate":
+        return _render_locate(payload, lines, capabilities, unresolved)
 
     lines.append(
         "Intent: {intent}   Target: {target}   Scope: {scope}".format(
@@ -98,6 +101,81 @@ def render(payload: Mapping[str, Any]) -> str:
                 "longer paths may exist"
             )
 
+    lines.append("")
+    lines.append(FOOTER)
+    return "\n".join(lines)
+
+
+def _render_locate(
+    payload: Mapping[str, Any],
+    lines: list[str],
+    capabilities: Sequence[Mapping[str, Any]],
+    unresolved: Sequence[Mapping[str, Any]],
+) -> str:
+    answer = payload["answer"]
+    lines.append(
+        "Intent: locate   kinds={kinds}   results={count}   per_kind={per_kind}".format(
+            kinds=",".join(answer.get("query_kinds") or []),
+            count=answer.get("result_count", 0),
+            per_kind="yes" if answer.get("per_kind") else "no",
+        )
+    )
+    for capability in capabilities:
+        if capability.get("status") == "unavailable" and capability.get("required"):
+            lines.append(
+                f"Unavailable: requires {capability['id']} ({capability['reason']})."
+            )
+    for index, result in enumerate(payload.get("results") or [], start=1):
+        data = result["data"]
+        source = data.get("source_file") or data.get("path") or ""
+        line = data.get("source_line") or 1
+        lines.append(
+            "{index}. {kind} {title}   score={score} relevance={relevance}".format(
+                index=index,
+                kind=result["kind"],
+                title=result["title"],
+                score=result["score"],
+                relevance=result["relevance"],
+            )
+        )
+        lines.append(
+            "   {root} ({framework})   {source}:{line}".format(
+                root=result["project_root"],
+                framework=result["framework"],
+                source=source,
+                line=line,
+            )
+        )
+        if result["kind"] == "route":
+            paths = (data.get("funnels") or {}).get(data.get("route"), [])
+            lines.append(
+                "   paths={returned}/{available}   truncated={truncated}".format(
+                    returned=len(paths),
+                    available=data.get("paths_available", 0),
+                    truncated="yes" if data.get("truncated") else "no",
+                )
+            )
+            if paths:
+                lines.extend(_path_lines(paths, indent="      "))
+        elif result["kind"] == "event":
+            lines.append(
+                "   linked={links}   paths={count}/{available}".format(
+                    links=",".join(data.get("linked_routes") or []) or "-",
+                    count=sum(len(paths) for paths in (data.get("funnels") or {}).values()),
+                    available=data.get("paths_available", 0),
+                )
+            )
+        elif result["kind"] == "file":
+            if data.get("symbols"):
+                lines.append("   symbols: " + ", ".join(data["symbols"]))
+        elif result["kind"] == "gap":
+            lines.append("   " + data["message"])
+
+    if not payload.get("results"):
+        for row in unresolved:
+            if row.get("kind") in {"no_results", "no_results_incomplete"}:
+                lines.append(f"{_label(row)}: {row['message']}")
+                break
     lines.append("")
     lines.append(FOOTER)
     return "\n".join(lines)
@@ -268,4 +346,12 @@ def _label(row: Mapping[str, Any]) -> str:
         return "Not analysed"
     if kind == "ambiguous_target":
         return "Ambiguous"
+    if kind == "no_results":
+        return "No results"
+    if kind == "no_results_incomplete":
+        return "No results (incomplete search)"
+    if kind == "semantic_search_limited":
+        return "Lexical only"
+    if kind == "kind_hint_unmet":
+        return "Kind hint unmet"
     return "Incomplete" if kind.endswith("_truncated") else "Unresolved"

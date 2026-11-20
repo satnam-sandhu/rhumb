@@ -98,7 +98,7 @@ Path enum + end-route JSON stay shared — no rewrite.
 ## Shared types (contract)
 
 - **`RouteNode`** — `url_path`, component, source location, layout?, confidence, `RouteSource` (`config_ast` | `filesystem` | `generated`)
-- **`NavEdge`** — from/to path, kind (`link` | `navigate` | `nav_config` | `redirect` | …), confidence
+- **`NavEdge`** — from/to path, kind (`link` | `navigate` | `nav_config` | `redirect` | `filesystem` | `anchor`), confidence
 - **`JourneyGap`** — what we could not resolve
 - **`JourneyGraph`** — framework, root, routes, edges, gaps, meta
 

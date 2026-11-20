@@ -27,3 +27,92 @@ def normalize_tokens(value: str) -> tuple[str, ...]:
     """``normalize_text`` as a token tuple; empty input yields ``()``."""
     normalized = normalize_text(value)
     return tuple(normalized.split()) if normalized else ()
+
+
+#: Words that describe the *question*, not the thing asked about. Removing them
+#: keeps "my activation event is user paying" close to the event document text
+#: instead of pulling the embedding toward "activation"/"event".
+_QUESTION_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "activation",
+        "all",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "do",
+        "does",
+        "event",
+        "events",
+        "find",
+        "for",
+        "from",
+        "how",
+        "in",
+        "is",
+        "it",
+        "me",
+        "my",
+        "of",
+        "on",
+        "or",
+        "our",
+        "route",
+        "routes",
+        "screen",
+        "screens",
+        "show",
+        "that",
+        "the",
+        "this",
+        "to",
+        "tracked",
+        "url",
+        "user",
+        "users",
+        "what",
+        "where",
+        "which",
+        "who",
+        "with",
+    }
+)
+
+
+#: Small, deterministic domain lexicon. These are query expansions, not
+#: generated text: every added token is a fixed constant in this table.
+_QUERY_EXPANSIONS = {
+    "buy": "purchase",
+    "buys": "purchase",
+    "bought": "purchase",
+    "buying": "purchase",
+    "boot": "start",
+    "boots": "start",
+    "launch": "start",
+    "login": "signin",
+    "sign": "signin",
+    "signin": "signin",
+    "signup": "signin",
+}
+
+
+def search_text(value: str) -> str:
+    """Query text with question words removed, for scoring only.
+
+    Falls back to the normalized original when every token is a question word,
+    so a query like "where is" still produces a (useless but stable) search.
+    """
+    tokens = normalize_tokens(value)
+    kept = tuple(token for token in tokens if token not in _QUESTION_WORDS)
+    if not kept:
+        return normalize_text(value)
+    expanded = list(kept)
+    for token in kept:
+        canonical = _QUERY_EXPANSIONS.get(token)
+        if canonical and canonical not in expanded:
+            expanded.append(canonical)
+    return " ".join(expanded)
