@@ -281,6 +281,15 @@ that flag before believing the first step of a path is page-specific.
 37. **Absence wording carries the gap count.** `no_inbound_edges` messages now
     add `; this project has N extraction gap(s) (see gaps)`. The `kind` is
     unchanged, so absence semantics stay honest.
+38. **Semantic retrieval is provisioned, not optional.** `model2vec` ships in the
+    base install, so `backend` is `model2vec+lexical` whenever the model loads;
+    `lexical` now means a *degraded* run, not the default. The
+    `capabilities[semantic_search].reason` names the cause
+    (`model weights unavailable`, `vectors disabled (--no-vectors)`,
+    `model2vec not installed`) and `semantic_search_limited` reports the limit.
+    `--require-vectors` turns any fallback into an error; `--warmup` provisions
+    the pinned weights explicitly. The `backend` vocabulary is unchanged, so
+    `schema_version` stays `"1"`.
 
 ## Forward-binding rules for later waves
 

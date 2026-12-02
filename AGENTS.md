@@ -20,7 +20,9 @@ uv run rhumb ./path/to/app --event payment_completed
 uv run rhumb ./path/to/app --query "what leads to payment_completed?"
 uv run rhumb ./path/to/app --query "paying" --event-call trackEvent
 uv run rhumb ./path/to/app --query "where is auth handled?"   # locate
-uv sync --extra query                                # optional vector backend
+uv run rhumb ./path/to/backend --endpoints           # Python FastAPI/Flask/Django
+uv run rhumb ./path/to/backend --endpoints -v        # counts on stderr
+uv run rhumb --warmup                              # fetch the pinned model (~33 MB)
 RHUMB_RUN_EVAL=1 uv run pytest -m eval -q            # real-model acceptance gate
 uv run python scripts/calibrate_relevance.py         # calibration diagnostics
 uv run python scripts/audit_nav.py ./app \
@@ -76,13 +78,36 @@ config — do not rename it.
   disk (a route *config* module is never a page).
 - `framework.py` scans every `package.json` (monorepo-aware) and returns the
   first matching framework in its priority order. `SKIP_DIRS` there also
-  controls source scanning in `analysis.py`.
+  controls source scanning in `analysis.py`; generated build/cache dirs
+  (`.next`, `.svelte-kit`, `.expo`, …) belong in it, because locate indexes
+  every corpus file as a `file` document. Do not add `.storybook`, `.github`,
+  or other dot-dirs that hold real source.
+- `src/rhumb/endpoints/` is the Python backend graph, deliberately separate from
+  `journeys/`: endpoints have no navigation edges, so they must not be modelled
+  as `RouteNode`s or enumerated by `journeys/paths.py`. `extract.py` owns
+  detection → file assignment → plugin → JSON; `endpoints/paths.py` is the only
+  path normalizer/prefix joiner; `python_source.py` is the only Python `ast`
+  entry; `python_web.py` is one router-graph engine configured for FastAPI and
+  Flask; `django.py` walks URLconf trees. Add a backend language/framework with
+  a module implementing `EndpointExtractor.extract() -> EndpointGraph`, one
+  `EXTRACTORS` entry (`endpoints/registry.py`), and dependency detection in
+  `endpoints/detect.py`. Plugins only produce endpoints/gaps; they never format
+  output and never fork prefix composition.
+- `--endpoints` bypasses `run_prerequisites`/`analysis.scan_project` on purpose:
+  a Python backend has no `package.json`, and `.py` is deliberately **not** in
+  `CODE_EXTENSIONS`, so frontend journey/locate behavior cannot change.
 
 ## Invariants and gotchas
 
 - Gap-first is a product decision: unresolved routes/edges become
   `JourneyGap`s instead of guessed edges. Incomplete `ends` + non-empty `gaps`
   is expected output, not a bug — do not hide gaps or invent edges to fill it.
+- Endpoint extraction follows the same rule: a non-literal route path, an
+  unresolved `include(...)`/`register_blueprint`, an unmounted router, or an
+  unparseable file is a `gap`, never a guessed endpoint. Unmounted routers are
+  emitted under their local prefix at `medium` confidence. Only `ast` runs — do
+  not import or execute the analysed app, and do not shell out to
+  `python`/`node`. `--endpoints` stdout is pure JSON (`-v` to stderr).
 - `--journey` stdout must stay pure JSON; verbose/diagnostic output goes to
   stderr. The same holds for `--query`: stdout is the envelope, `-v` and text
   diagnostics are stderr, and `print_prerequisites` is stderr-only (it is
@@ -180,5 +205,10 @@ fixture apps stay inline in `tests/app_fixtures.py` under pytest `tmp_path`.
   `package.json` plus route files). No fixture directories, network, or
   services; keep new tests self-contained the same way. Shared builders live in
   `tests/app_fixtures.py` and write into `tmp_path`, not into the repo.
+- The suite must never download model weights: `tests/conftest.py` disables the
+  encoder (`model2vec_installed` → False) unless `RHUMB_RUN_EVAL=1`. Vector
+  tests opt back in with the `fake_model` fixture in `tests/test_query_wave3.py`.
 - Coverage is per-framework route/nav extraction plus shared path/envelope
   behavior; run the full suite after touching shared code in `paths.py`.
+  Endpoint coverage lives in `tests/test_endpoints_python.py` (FastAPI, Flask,
+  Django, detection, and CLI purity), built inline with `tmp_path` like the rest.

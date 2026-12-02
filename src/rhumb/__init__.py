@@ -22,6 +22,13 @@ from __future__ import annotations
 from rhumb._version import __version__
 from rhumb.analysis import AnalysisContext, analyze, print_prerequisites, run_prerequisites
 from rhumb.cli import main
+from rhumb.endpoints import (
+    EndpointGap,
+    EndpointGraph,
+    EndpointNode,
+    extract_endpoints,
+    get_endpoint_extractor,
+)
 from rhumb.framework import FrameworkDetection, detect_all_frameworks, format_projects
 from rhumb.instrument import run_instrument
 from rhumb.journey import extract_end_routes, extract_journeys, run_journey
@@ -47,6 +54,7 @@ __all__ = [
     # Primary API
     "extract_end_routes",
     "extract_journeys",
+    "extract_endpoints",
     "analyze",
     "query_codebase",
     "query_funnel",
@@ -56,11 +64,15 @@ __all__ = [
     "RouteNode",
     "NavEdge",
     "JourneyGap",
+    "EndpointGraph",
+    "EndpointNode",
+    "EndpointGap",
     "Confidence",
     "RouteSource",
     "FrameworkDetection",
     "detect_all_frameworks",
     "get_extractor",
+    "get_endpoint_extractor",
     "AnalysisContext",
     "EndRouteMap",
     "end_route_map",

@@ -27,6 +27,9 @@ from rhumb.query.model import (
     EncoderInfo,
     ModelNotInstalled,
     ModelUnavailable,
+    NOTE_DISABLED,
+    NOTE_EXTRA_MISSING,
+    NOTE_WEIGHTS_MISSING,
     load_encoder,
     model2vec_installed,
 )
@@ -78,6 +81,8 @@ class RetrievalRun:
     backend: str
     models: tuple[_ProjectModel, ...]
     diagnostics: dict[str, Any] = field(default_factory=dict)
+    #: Why retrieval ran lexical-only, if it did; ``None`` means vectors ran.
+    vector_note: str | None = None
 
 
 def run_retrieval(
@@ -91,6 +96,7 @@ def run_retrieval(
     model: str | None = None,
     offline: bool = False,
     require_vectors: bool = False,
+    vectors: bool = True,
     cache: bool = True,
     rebuild_index: bool = False,
     scope: str = "default",
@@ -109,25 +115,39 @@ def run_retrieval(
 
     encoder: Encoder | None = None
     info: EncoderInfo | None = None
-    if model2vec_installed():
+    vector_note: str | None = None
+    if not vectors:
+        if require_vectors:
+            raise ValueError("vectors=False cannot be combined with require_vectors")
+        vector_note = NOTE_DISABLED
+    elif model2vec_installed():
         try:
             if model:
                 encoder, info = load_encoder(model, offline=offline)
             else:
                 encoder, info = load_encoder(offline=offline)
-        except ModelNotInstalled as exc:
+        except ModelUnavailable as exc:
+            # Weights are a provisioning problem, not a code defect: degrade to
+            # lexical with a loud warning unless the caller demanded vectors.
+            # Falling back silently would hide that the requested backend did not
+            # run; erroring would make an offline laptop unable to ask questions.
             if require_vectors:
                 raise ValueError(str(exc)) from exc
             sink["vector_warning"] = str(exc)
-        except ModelUnavailable as exc:
-            # Weights/download/load failures are fatal: silently answering from
-            # lexical alone would hide that the requested backend did not run.
-            raise ValueError(str(exc)) from exc
+            vector_note = (
+                NOTE_EXTRA_MISSING
+                if isinstance(exc, ModelNotInstalled)
+                else NOTE_WEIGHTS_MISSING
+            )
     elif require_vectors:
         raise ValueError(
-            "the optional 'query' extra is not installed; install rhumb[query] "
-            "or drop --require-vectors"
+            "model2vec is not installed; reinstall rhumb (or drop --require-vectors)"
         )
+    else:
+        sink["vector_warning"] = (
+            "model2vec is not installed; falling back to lexical retrieval"
+        )
+        vector_note = NOTE_EXTRA_MISSING
     backend = env.BACKEND_MODEL2VEC if encoder is not None else env.BACKEND_LEXICAL
     model_payload = info.payload() if info is not None else None
 
@@ -188,6 +208,7 @@ def run_retrieval(
             "document_count": len(document_set.documents),
             "documents_truncated": document_set.truncated,
             "vectors": index.vector_available,
+            "vector_note": vector_note,
             "event_scan_complete": corpus.event_scan.complete if corpus.event_scan else True,
             "cache_enabled": cache,
         }
@@ -232,6 +253,7 @@ def run_retrieval(
             backend=backend,
             models=models,
             diagnostics=sink,
+            vector_note=vector_note,
         ),
         hits,
     )
@@ -248,6 +270,7 @@ def query_locate(
     model: str | None = None,
     offline: bool = False,
     require_vectors: bool = False,
+    vectors: bool = True,
     cache: bool = True,
     rebuild_index: bool = False,
     scope: str = "default",
@@ -285,6 +308,7 @@ def query_locate(
         model=model,
         offline=offline,
         require_vectors=require_vectors,
+        vectors=vectors,
         cache=cache,
         rebuild_index=rebuild_index,
         scope=scope,
@@ -410,7 +434,7 @@ def query_locate(
             "used",
             "model2vec+lexical"
             if run.encoder is not None
-            else "lexical-only: model2vec not installed",
+            else env.lexical_reason(run.vector_note),
         ),
         filters=filters,
         projects=projects,
@@ -435,6 +459,49 @@ def query_locate(
     )
 
 
+def warm_retrieval(
+    path: str | Path | None = None,
+    *,
+    model: str | None = None,
+    offline: bool = False,
+    event_calls: Sequence[str] = (),
+    diagnostics: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Provision the encoder, and optionally one project's document/vector cache.
+
+    This is the explicit download path behind ``rhumb --warmup``. It never falls
+    back: a provisioning failure is an error, not a quiet lexical answer. Passing
+    ``path`` also builds that project's documents and document vectors, so the
+    first real query is a cache hit instead of a first-run cost.
+    """
+    sink = diagnostics if diagnostics is not None else {}
+    _, info = (
+        load_encoder(model, offline=offline)
+        if model
+        else load_encoder(offline=offline)
+    )
+    payload: dict[str, Any] = {
+        "status": "ready",
+        "model": info.payload(),
+        "vectors": True,
+        "documents": None,
+        "projects": [],
+    }
+    if path is not None:
+        run, _ = run_retrieval(
+            path,
+            None,
+            model=model,
+            offline=offline,
+            require_vectors=True,
+            event_calls=event_calls,
+            diagnostics=sink,
+        )
+        payload["documents"] = len(run.documents)
+        payload["projects"] = [item.root for item in run.models]
+    return payload
+
+
 def retrieve_for_funnel(
     path: str | Path,
     query: str,
@@ -444,6 +511,7 @@ def retrieve_for_funnel(
     model: str | None = None,
     offline: bool = False,
     require_vectors: bool = False,
+    vectors: bool = True,
     cache: bool = True,
     rebuild_index: bool = False,
     caps: Caps,
@@ -462,6 +530,7 @@ def retrieve_for_funnel(
         model=model,
         offline=offline,
         require_vectors=require_vectors,
+        vectors=vectors,
         cache=cache,
         rebuild_index=rebuild_index,
         caps=caps,
@@ -573,7 +642,7 @@ def funnel_miss_envelope(
             "used",
             "model2vec+lexical"
             if run.encoder is not None
-            else "lexical-only: model2vec not installed",
+            else env.lexical_reason(run.vector_note),
         ),
         filters=env.filters_payload(
             scope=scope,

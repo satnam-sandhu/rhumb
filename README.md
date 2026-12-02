@@ -28,6 +28,15 @@ Checked-in output: [`examples/tanstack-kitchen-sink/journeys.json`](examples/tan
 
 Detection already recognizes several of the “coming soon” stacks from `package.json`; journey extraction ships only for the **Supported** rows today.
 
+Backend endpoints are a separate mode (`--endpoints`), not a journey plugin:
+
+| Backend | Status | Notes |
+|---------|--------|-------|
+| FastAPI | **Supported** | Decorators, `APIRouter(prefix=)`, `include_router` |
+| Flask | **Supported** | `@route`/verb decorators, `Blueprint(url_prefix=)`, `register_blueprint` |
+| Django | **Supported** | `urlpatterns`, `path`/`re_path`, `include()` trees, `ROOT_URLCONF` |
+| DRF routers | Reported as a gap | `include(router.urls)` is not expanded |
+
 ## Prerequisites
 
 | Tool | Version | Why |
@@ -97,6 +106,9 @@ rhumb ./my-app --journey > journeys.json
 
 # PostHog instrumentation (stub)
 rhumb ./my-app --instrument
+
+# Python backend endpoints (FastAPI / Flask / Django)
+rhumb ./backend --endpoints
 ```
 
 Stdout is only the JSON envelope when you use `--journey` (verbose detail goes to stderr).
@@ -104,8 +116,11 @@ Stdout is only the JSON envelope when you use `--journey` (verbose detail goes t
 ### Query mode (routes, events, and locate)
 
 ```bash
-# Optional semantic backend (lexical-only still works without it)
-pip install "rhumb[query]"
+# Fetch the pinned embedding model once (~33 MB). Semantic retrieval is part of
+# the base install and runs by default; this only does the download. Add a path
+# to also build that project's document vectors, so the first query is a cache hit.
+rhumb --warmup
+rhumb ./my-app --warmup
 
 # What leads to this route?
 rhumb ./my-app --query "what leads to /checkout?"
@@ -179,11 +194,14 @@ Four rules worth knowing:
 - **Caps are per project.** `--top-k` limits what is shown; `paths_available`
   reports how many were found. Neither silently drops an answer.
 
-Wave 3 adds local retrieval: char n-gram TF-IDF always, plus pinned `model2vec`
-vectors when the `query` extra is installed. Results pass a **per-kind absolute
-relevance gate**; fusion only decides order. There is no LLM, no hosted
-inference, and the only network access is the one-time model download (skip it
-with `--offline`; fail instead of falling back with `--require-vectors`).
+Wave 3 adds local retrieval: char n-gram TF-IDF, plus pinned `model2vec` vectors
+that ship with the package and run by default. Results pass a **per-kind absolute
+relevance gate**; fusion only decides order. There is no LLM and no hosted
+inference. The only network access is the one-time model download, which
+`rhumb --warmup` does explicitly (or let the first `--query` fetch it). If the
+weights are absent, retrieval falls back to lexical and says so on stderr; pass
+`--require-vectors` to make that an error, or `--no-vectors` to skip the model
+entirely.
 
 - **No forced top-1.** A miss returns `results: []` plus `no_results`, or
   `no_results_incomplete` when vectors, the event scan, or the document index
@@ -204,6 +222,50 @@ with `--offline`; fail instead of falling back with `--require-vectors`).
 missing capability instead of guessing. The contract and its deliberate
 deviations from the planning docs live in
 [`src/rhumb/query/schema/README.md`](./src/rhumb/query/schema/README.md).
+
+### Backend endpoints (Python)
+
+Static extraction for Python HTTP backends. Nothing is installed, imported, or
+executed — only `ast` parses the source.
+
+```bash
+rhumb ./backend --endpoints
+```
+
+```json
+{
+  "projects": [{
+    "framework": "fastapi",
+    "root": ".",
+    "endpoints": [{
+      "methods": ["GET"],
+      "path": "/api/users/{user_id}",
+      "handler": "get_user",
+      "framework": "fastapi",
+      "source_file": "app/routes/users.py",
+      "source_line": 8,
+      "confidence": "high"
+    }],
+    "gaps": []
+  }]
+}
+```
+
+Detection reads `pyproject.toml`, `requirements*.txt`, `Pipfile`, `setup.py`, and
+`setup.cfg` (falling back to an import scan). Router/blueprint prefixes and
+include/`register_blueprint` mount prefixes are composed into one path, and path
+parameters are normalized across frameworks: `<int:pk>`, `{pk}`, and
+`(?P<pk>[0-9]+)` all become `/{pk}`.
+
+- **Gap-first.** Non-literal paths, unresolved `include(...)`, unmounted routers,
+  and unparseable files become `gaps`, never guessed paths. An unmounted router
+  is emitted under its local prefix at `medium` confidence, with a gap that says
+  so.
+- **Django has no verbs at the URL layer**, so `methods` is `[]` and the handler
+  is named (`views.detail`). `re_path` is `medium` confidence. DRF
+  `include(router.urls)` is a gap.
+- `.py` files never enter `--journey` or `--query`; frontend behavior is
+  unchanged.
 
 ---
 
@@ -296,6 +358,22 @@ paths.
 `query_funnel` never prints and never raises for "no paths": absence is reported
 in `answer.path_count == 0` plus a typed `unresolved` reason. It raises
 `ValueError` only for invalid input (bad caps, unknown `--from`).
+
+### Backend endpoints: extract
+
+`extract_endpoints` returns the same JSON-serializable envelope as the CLI.
+
+```python
+from rhumb import extract_endpoints
+
+payload = extract_endpoints("./backend")
+for project in payload["projects"]:
+    print(project["framework"], project["root"])
+    for endpoint in project["endpoints"]:
+        print(endpoint["methods"], endpoint["path"], "→", endpoint["handler"])
+    for gap in project["gaps"]:
+        print("gap:", gap["message"], gap["source_file"])
+```
 
 ### Reuse detection across calls
 

@@ -6,7 +6,49 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Iterator, Sequence
 
-SKIP_DIRS = {"node_modules", "dist", "build", ".git", ".venv", "graphify-out"}
+#: Directories pruned during every source walk. `analysis.py` scans with this,
+#: so an unlisted build output becomes project source: locate indexes every
+#: corpus file as a `file` document, and the cache manifest churns on artifacts.
+#: Keep framework-agnostic generated directories here; `.storybook`, `.github`,
+#: and other dot-dirs holding real code are deliberately not listed.
+SKIP_DIRS = {
+    "node_modules",
+    "dist",
+    "build",
+    ".git",
+    ".venv",
+    "graphify-out",
+    # Bundler/framework output and caches.
+    ".next",
+    ".nuxt",
+    ".output",
+    ".svelte-kit",
+    ".astro",
+    ".angular",
+    ".expo",
+    ".tanstack",
+    ".vercel",
+    ".cache",
+    ".turbo",
+    ".vite",
+    ".parcel-cache",
+    ".rollup.cache",
+    ".yarn",
+    # Conventional non-dot outputs.
+    "coverage",
+    "storybook-static",
+    "venv",
+    "out",  # Next.js static export
+    # Python environment/cache outputs (endpoint extraction scans `.py`).
+    ".tox",
+    ".nox",
+    ".eggs",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "htmlcov",
+}
 
 CODE_EXTENSIONS = {
     ".ts",

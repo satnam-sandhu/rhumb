@@ -7,9 +7,11 @@ import time
 from pathlib import Path
 
 from rhumb.analysis import print_prerequisites, run_prerequisites
+from rhumb.endpoints import extract_endpoints
 from rhumb.instrument import run_instrument
 from rhumb.journey import run_journey
-from rhumb.query import query_codebase
+from rhumb.query import query_codebase, warm_retrieval
+from rhumb.query.model import ModelUnavailable
 from rhumb.query.render import render
 
 EXIT_OK = 0
@@ -38,12 +40,29 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "path",
         type=Path,
-        help="Path to the project folder to analyze",
+        nargs="?",
+        help="Path to the project folder to analyze (optional for --warmup)",
+    )
+    parser.add_argument(
+        "--warmup",
+        action="store_true",
+        help=(
+            "Download/cache the pinned embedding model (and, with a path, that "
+            "project's document vectors) without answering a query"
+        ),
     )
     parser.add_argument(
         "--journey",
         action="store_true",
         help="Emit JSON map: end route → inbound journey paths",
+    )
+    parser.add_argument(
+        "--endpoints",
+        action="store_true",
+        help=(
+            "Emit JSON HTTP endpoints for supported Python backends "
+            "(FastAPI, Flask, Django)"
+        ),
     )
     parser.add_argument(
         "--instrument",
@@ -151,6 +170,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Fail instead of falling back to lexical-only retrieval",
     )
     query.add_argument(
+        "--no-vectors",
+        action="store_true",
+        help="Skip the embedding model and answer from lexical retrieval only",
+    )
+    query.add_argument(
         "--no-cache",
         action="store_true",
         help="Disable the query document/vector cache",
@@ -214,8 +238,39 @@ def _is_query_mode(args: argparse.Namespace) -> bool:
         or args.per_kind
         or args.offline
         or args.require_vectors
+        or args.no_vectors
         or args.no_cache
         or args.rebuild_index
+    )
+
+
+def _warmup_conflict(args: argparse.Namespace) -> bool:
+    """True when flags asking a question were passed alongside ``--warmup``.
+
+    ``--offline`` and ``--model`` are allowed: they describe *how* to provision.
+    """
+    return any(
+        value is not None
+        for value in (
+            args.query,
+            args.intent,
+            args.target,
+            args.event,
+            args.scope,
+            args.from_route,
+            args.kinds,
+            args.min_relevance,
+        )
+    ) or bool(
+        args.event_calls
+        or args.per_kind
+        or args.no_cache
+        or args.rebuild_index
+        or args.no_vectors
+        or args.require_vectors
+        or args.journey
+        or args.instrument
+        or args.endpoints
     )
 
 
@@ -243,13 +298,47 @@ def main(argv: list[str] | None = None) -> int:
 
     query_mode = _is_query_mode(args)
 
+    if args.warmup:
+        if args.no_vectors:
+            parser.error("--warmup cannot be combined with --no-vectors")
+        if args.require_vectors:
+            parser.error("--warmup always provisions vectors; drop --require-vectors")
+        if _warmup_conflict(args):
+            parser.error(
+                "--warmup cannot be combined with --journey, --instrument, "
+                "--endpoints, or query mode"
+            )
+        try:
+            return _run_warmup(args)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+
+    if args.endpoints:
+        if query_mode or args.journey or args.instrument:
+            parser.error(
+                "--endpoints cannot be combined with --journey, --instrument, "
+                "or query mode"
+            )
+        if args.path is None:
+            parser.error("a project path is required for --endpoints")
+        try:
+            return _run_endpoints(args)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+
     if query_mode and (args.journey or args.instrument):
         parser.error(
             "--query/--intent/--target/--event/--event-call cannot be combined with "
             "--journey or --instrument"
         )
     if not query_mode and not args.journey and not args.instrument:
-        parser.error("Specify at least one mode: --journey, --instrument, or --query")
+        parser.error(
+            "Specify at least one mode: --journey, --endpoints, --instrument, or --query"
+        )
+    if args.path is None:
+        parser.error("a project path is required for --journey, --instrument, or --query")
 
     try:
         project_path = validate_project_path(args.path)
@@ -281,6 +370,8 @@ def main(argv: list[str] | None = None) -> int:
 
 def _run_query(args: argparse.Namespace, project_path: Path) -> int:
     intent = args.intent or "funnel"
+    if args.require_vectors and args.no_vectors:
+        raise ValueError("--require-vectors and --no-vectors are mutually exclusive")
     if args.target is not None and args.event is not None:
         raise ValueError("pass --target ROUTE or --event NAME, not both")
     if intent == "locate":
@@ -321,11 +412,17 @@ def _run_query(args: argparse.Namespace, project_path: Path) -> int:
         model=args.model,
         offline=args.offline,
         require_vectors=args.require_vectors,
+        vectors=not args.no_vectors,
         cache=not args.no_cache,
         rebuild_index=args.rebuild_index,
         diagnostics=diagnostics,
     )
     elapsed_ms = (time.perf_counter() - started) * 1000
+
+    # A lexical fallback is a fact about the environment, not a diagnostic:
+    # say it once on stderr even without -v, and never on stdout.
+    if diagnostics.get("vector_warning") and not args.verbose:
+        print(f"warning: {diagnostics['vector_warning']}", file=sys.stderr)
 
     if args.format == "text":
         print(render(payload))
@@ -347,6 +444,52 @@ def _run_query(args: argparse.Namespace, project_path: Path) -> int:
     return EXIT_OK
 
 
+def _run_endpoints(args: argparse.Namespace) -> int:
+    """Emit the Python endpoint envelope; verbose counts go to stderr."""
+    project_path = validate_project_path(args.path)
+    started = time.perf_counter()
+    payload = extract_endpoints(project_path)
+    elapsed_ms = (time.perf_counter() - started) * 1000
+
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    if args.verbose:
+        print("Mode: endpoints (verbose)", file=sys.stderr)
+        print(f"Elapsed: {elapsed_ms:.1f} ms", file=sys.stderr)
+        for project in payload["projects"]:
+            print(
+                "  [{root}] framework={framework} endpoints={count} gaps={gaps}".format(
+                    root=project["root"],
+                    framework=project["framework"],
+                    count=len(project["endpoints"]),
+                    gaps=len(project["gaps"]),
+                ),
+                file=sys.stderr,
+            )
+    return EXIT_OK
+
+
+def _run_warmup(args: argparse.Namespace) -> int:
+    """Provision the encoder, and the project cache when a path was given."""
+    project_path = validate_project_path(args.path) if args.path is not None else None
+    try:
+        payload = warm_retrieval(
+            project_path,
+            model=args.model,
+            offline=args.offline,
+        )
+    except ModelUnavailable as exc:
+        raise ValueError(str(exc)) from exc
+    print(json.dumps(payload, indent=2, ensure_ascii=False))
+    if args.verbose:
+        print(
+            f"model: {payload['model']['name']}@{payload['model']['revision']}",
+            file=sys.stderr,
+        )
+        if project_path is not None:
+            print(f"documents: {payload['documents']}", file=sys.stderr)
+    return EXIT_OK
+
+
 def _print_query_verbose(
     payload: dict, elapsed_ms: float, diagnostics: dict | None = None
 ) -> None:
@@ -362,6 +505,7 @@ def _print_query_verbose(
         "document_count",
         "documents_truncated",
         "vectors",
+        "vector_note",
     ):
         if key in diagnostics:
             print(f"{key}: {diagnostics[key]}", file=sys.stderr)

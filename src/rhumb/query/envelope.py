@@ -17,7 +17,7 @@ MODE_QUERY = "query"
 
 #: Answers that come from the extracted journey graph, with no retrieval.
 BACKEND_JOURNEY_GRAPH = "journey_graph"
-#: Retrieval without the optional vector backend.
+#: Retrieval without vectors: a degraded run (weights unavailable or opted out).
 BACKEND_LEXICAL = "lexical"
 #: Retrieval with static vectors fused with lexical scoring.
 BACKEND_MODEL2VEC = "model2vec+lexical"
@@ -58,6 +58,16 @@ def project_root_for(graph_root: Any, scan_root: Any) -> str:
         relative = graph_root
     as_posix = relative.as_posix()
     return as_posix if as_posix not in {"", "."} else "."
+
+
+def lexical_reason(note: str | None) -> str:
+    """The ``semantic_search`` reason when retrieval ran without vectors.
+
+    ``note`` names *why* (import missing, weights missing, explicitly disabled);
+    a fallback that cannot name its cause would be indistinguishable from a
+    silent downgrade.
+    """
+    return "lexical-only: " + (note or "model2vec not installed")
 
 
 def filters_payload(

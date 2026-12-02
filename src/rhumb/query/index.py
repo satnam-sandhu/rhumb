@@ -1,10 +1,10 @@
-"""Hybrid retrieval: char n-gram TF-IDF + optional static vectors, fused by RRF.
+"""Hybrid retrieval: char n-gram TF-IDF + static vectors, fused by RRF.
 
 The lexical half has no dependencies and tolerates typos ("chekout"); the vector
-half adds semantics ("paying" -> "payment_completed") when the optional extra is
-installed. A result passes the per-kind absolute gate if *either* measure clears
-its own calibrated threshold. Fusion decides order; the gate decides admission —
-the gate is never lowered to fill ``top_k``.
+half adds semantics ("paying" -> "payment_completed") using the pinned `model2vec`
+model that ships with rhumb. A result passes the per-kind absolute gate if
+*either* measure clears its own calibrated threshold. Fusion decides order; the
+gate decides admission — the gate is never lowered to fill ``top_k``.
 """
 
 from __future__ import annotations

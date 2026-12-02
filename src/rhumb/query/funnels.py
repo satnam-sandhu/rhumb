@@ -153,6 +153,7 @@ def query_codebase(
     model: str | None = None,
     offline: bool = False,
     require_vectors: bool = False,
+    vectors: bool = True,
     cache: bool = True,
     rebuild_index: bool = False,
     diagnostics: dict[str, Any] | None = None,
@@ -192,6 +193,7 @@ def query_codebase(
             model=model,
             offline=offline,
             require_vectors=require_vectors,
+            vectors=vectors,
             cache=cache,
             rebuild_index=rebuild_index,
             scope=scope,
@@ -294,6 +296,7 @@ def query_codebase(
         model=model,
         offline=offline,
         require_vectors=require_vectors,
+        vectors=vectors,
         cache=cache,
         rebuild_index=rebuild_index,
         caps=caps,
@@ -329,6 +332,7 @@ def query_codebase(
         retrieval=subject,
         backend=run.backend,
         model_payload=run.encoder_info.payload() if run.encoder_info else None,
+        vector_note=run.vector_note,
     )
 
 
@@ -412,6 +416,7 @@ def _run(
     retrieval: Any | None = None,
     backend: str = env.BACKEND_JOURNEY_GRAPH,
     model_payload: Mapping[str, Any] | None = None,
+    vector_note: str | None = None,
 ) -> dict[str, Any]:
     _validate(scope=scope, caps=caps)
     if scope == "from" and not from_route:
@@ -493,6 +498,7 @@ def _run(
             retrieval=retrieval,
             backend=backend,
             model_payload=model_payload,
+            vector_note=vector_note,
         )
 
     if target is None:
@@ -590,7 +596,7 @@ def _run(
                 "used",
                 "model2vec+lexical"
                 if backend == env.BACKEND_MODEL2VEC
-                else "lexical-only: model2vec not installed",
+                else env.lexical_reason(vector_note),
             )
         ),
         filters=env.filters_payload(
@@ -636,6 +642,7 @@ def _event_envelope(
     retrieval: Any | None = None,
     backend: str = env.BACKEND_JOURNEY_GRAPH,
     model_payload: Mapping[str, Any] | None = None,
+    vector_note: str | None = None,
 ) -> dict[str, Any]:
     """Answer a funnel question whose target is an analytics event."""
     scan = scan if scan is not None else extract_events(context, event_calls=event_calls)
@@ -851,7 +858,7 @@ def _event_envelope(
                 "used",
                 "model2vec+lexical"
                 if backend == env.BACKEND_MODEL2VEC
-                else "lexical-only: model2vec not installed",
+                else env.lexical_reason(vector_note),
             )
         ),
         filters=env.filters_payload(

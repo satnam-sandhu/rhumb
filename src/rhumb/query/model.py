@@ -1,8 +1,10 @@
-"""Optional vector backend for the query layer (Wave 3).
+"""Pinned static vector backend for the query layer (Wave 3).
 
-`model2vec` is an optional extra. Importing this module never imports it and
-never touches the network; only :func:`load_encoder` does, and only when the
-semantic path actually runs.
+`model2vec` ships with the package: semantic retrieval is on by default and only
+its weights need provisioning. Importing this module never imports `model2vec`
+and never touches the network; only :func:`load_encoder` does, and only when the
+semantic path actually runs. `rhumb --warmup` runs that load explicitly so the
+download happens at a predictable time instead of mid-query.
 
 The model id, revision, and `model2vec` version are pinned so one source tree
 produces the same vectors on every machine. A `--model` override is allowed but
@@ -19,6 +21,13 @@ MODEL_NAME = "minishlab/potion-code-16M-v2"
 MODEL_REVISION = "e9d2a44ca6a05ac6685f3b23709ea57eb7352d5b"
 MODEL2VEC_VERSION = "0.10.0"
 
+#: Why retrieval ran lexical-only. These are the *reasons* half of the envelope's
+#: ``capabilities[semantic_search]`` row; the ``status`` half stays ``used``
+#: (lexical retrieval did run) or ``skipped`` (no retrieval at all).
+NOTE_EXTRA_MISSING = "model2vec not installed"
+NOTE_WEIGHTS_MISSING = "model weights unavailable"
+NOTE_DISABLED = "vectors disabled (--no-vectors)"
+
 
 class Encoder(Protocol):
     """Anything that turns text into vectors; tests use a fake implementation."""
@@ -27,7 +36,7 @@ class Encoder(Protocol):
 
 
 class ModelUnavailable(RuntimeError):
-    """The optional backend cannot run; the caller decides fallback vs error."""
+    """The vector backend cannot run; the caller decides fallback vs error."""
 
 
 class ModelNotInstalled(ModelUnavailable):
@@ -60,7 +69,7 @@ class _Model2VecEncoder:
 
 
 def model2vec_installed() -> bool:
-    """True when the optional `model2vec` package is importable."""
+    """True when the `model2vec` package is importable (a stripped install is not)."""
     return importlib.util.find_spec("model2vec") is not None
 
 
@@ -87,8 +96,8 @@ def load_encoder(
 
     if not model2vec_installed():
         raise ModelNotInstalled(
-            "the optional 'query' extra is not installed "
-            "(install rhumb[query] or `uv sync --extra query`)"
+            "model2vec is not installed; reinstall rhumb "
+            "(or run `uv sync`) to restore the default semantic backend"
         )
 
     import model2vec
@@ -111,7 +120,8 @@ def load_encoder(
                 "passed; run once without --offline to download them"
             ) from exc
         raise ModelUnavailable(
-            f"could not load the vector model {model_name}: {exc}"
+            f"could not load the vector model {model_name}: {exc} "
+            "(run `rhumb --warmup` once with network access to cache the weights)"
         ) from exc
 
     result = (

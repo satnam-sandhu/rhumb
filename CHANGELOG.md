@@ -8,8 +8,9 @@
   `rhumb <path> --query "where is auth handled?"` returns ranked `route`,
   `event`, `file`, `gap`, and `framework` results, and
   `--query "my activation event is user paying"` resolves a funnel target
-  without an LLM. Hybrid scoring is char n-gram TF-IDF plus optional pinned
-  `model2vec` vectors, fused with RRF behind a per-kind absolute relevance gate.
+  without an LLM. Hybrid scoring is char n-gram TF-IDF plus pinned `model2vec`
+  vectors (installed and enabled by default), fused with RRF behind a per-kind
+  absolute relevance gate.
 - `src/rhumb/query/`: `corpus.py`, `documents.py`, `index.py`, `model.py`,
   `cache.py`, `resolution.py`, `locate.py`, and `coverage.py`.
 - `query_locate(path, query, ...)` (exported from `rhumb`), plus additive
@@ -23,9 +24,30 @@
   result kinds, `projects[].document_count`, and the unresolved kinds
   `no_results`, `no_results_incomplete`, `semantic_search_limited`,
   `kind_hint_unmet`, `index_truncated`.
+- `rhumb --warmup [PATH]` provisions the pinned model (and, with a path, that
+  project's document vectors) without asking a question. `--no-vectors` opts a
+  query out of the model; `query_codebase(..., vectors=)` and
+  `query_locate(..., vectors=)` mirror it.
+- Diagnostics: the lexical-fallback warning is printed on stderr even without
+  `-v`, and `diagnostics["vector_note"]` names the cause for API callers.
+- Python backend endpoints: `rhumb <path> --endpoints` extracts HTTP endpoints
+  from **FastAPI**, **Flask**, and **Django** projects with the standard-library
+  `ast`, without installing, importing, or executing the app. Router/blueprint
+  prefixes and include/`register_blueprint`/`include()` trees are composed into
+  canonical paths (`<int:pk>`, `{pk}`, `(?P<pk>…)` → `/{pk}`). Detection reads
+  `pyproject.toml`, `requirements*.txt`, `Pipfile`, `setup.py`, and `setup.cfg`,
+  falling back to an import scan. Undecidable routes are gaps, not guesses.
+- `src/rhumb/endpoints/`: `types.py`, `detect.py`, `python_source.py`,
+  `python_web.py` (FastAPI/Flask), `django.py`, `extract.py`, `registry.py`.
+- `extract_endpoints()` and `get_endpoint_extractor()` (exported from `rhumb`).
 - `journeys/parse_js.py::extract_symbols()` (top-level declarations/exports).
-- Optional extra: `pip install "rhumb[query]"`. Without it, locate still answers
-  lexical-only and says so; `--require-vectors` turns that into an error.
+- `model2vec` ships in the base install and semantic retrieval is **on by
+  default**. `rhumb --warmup` (optionally with a path) fetches the ~33 MB pinned
+  weights and, for a path, that project's document vectors. Missing weights fall
+  back to lexical with a stderr warning plus `semantic_search_limited` and a
+  `capabilities[semantic_search].reason` naming the cause; `--require-vectors`
+  makes any fallback an error and `--no-vectors` skips the encoder entirely.
+  `pip install "rhumb[query]"` still resolves: the `query` extra is now empty.
 - Per-project query cache (metadata + vectors, content-hash manifest, atomic
   writes, stale-lock recovery, no source or query text).
 - `scripts/calibrate_relevance.py`, `scripts/bench_index.py`,

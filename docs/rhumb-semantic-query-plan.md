@@ -65,13 +65,20 @@ JSON envelope
 
 ```bash
 # development
-uv sync --group dev --extra query
+uv sync --group dev
 
 # users
-pip install "rhumb[query]"
+pip install rhumb
+
+# one-time model provisioning (~33 MB), optional but explicit
+rhumb --warmup
 ```
 
-Without the extra, query mode still runs lexical-only and says so on stderr. `--require-vectors` turns that fallback into an error.
+As shipped, the pinned model is part of the base install and semantic retrieval is
+on by default. If the weights are absent, query mode falls back to lexical and
+says so on stderr; `--require-vectors` turns that fallback into an error and
+`--no-vectors` skips the encoder. (This section originally specified an optional
+`rhumb[query]` extra; that extra still resolves but is empty.)
 
 ### 0.2 First run and steady state
 

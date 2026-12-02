@@ -196,3 +196,116 @@ def test_verbose_query_keeps_stdout_json(
     payload = json.loads(captured.out)
     assert payload["mode"] == "query"
     assert "Mode: query (verbose)" in captured.err
+
+
+def test_no_vectors_flag_reports_the_opt_out(
+    react_app: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert (
+        main([str(react_app), "--intent", "locate", "--query", "checkout", "--no-vectors"])
+        == 0
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    semantic = next(
+        row for row in payload["capabilities"] if row["id"] == "semantic_search"
+    )
+    assert payload["backend"] == "lexical"
+    assert semantic["reason"] == "lexical-only: vectors disabled (--no-vectors)"
+
+
+def test_missing_weights_warn_on_stderr_and_keep_stdout_json(
+    react_app: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from rhumb.query import locate as locate_mod
+
+    monkeypatch.setattr(locate_mod, "model2vec_installed", lambda: True)
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise locate_mod.ModelUnavailable("weights are not cached")
+
+    monkeypatch.setattr(locate_mod, "load_encoder", unavailable)
+
+    assert main([str(react_app), "--intent", "locate", "--query", "checkout"]) == 0
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)  # stdout stays pure JSON
+    assert payload["backend"] == "lexical"
+    assert "warning: weights are not cached" in captured.err
+    assert "warning:" not in captured.out
+
+
+def test_warmup_provisions_without_a_project(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from rhumb.query import locate as locate_mod
+    from rhumb.query.model import EncoderInfo
+
+    monkeypatch.setattr(
+        locate_mod,
+        "load_encoder",
+        lambda *args, **kwargs: (object(), EncoderInfo("fake-model", "test")),
+    )
+
+    assert main(["--warmup"]) == 0
+
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["status"] == "ready"
+    assert payload["model"]["name"] == "fake-model"
+    assert payload["documents"] is None
+    assert payload["projects"] == []
+
+
+def test_warmup_with_a_path_builds_the_project_cache(
+    tmp_path: Path,
+    react_app: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from rhumb.query import cache as cache_mod
+    from rhumb.query import locate as locate_mod
+    from rhumb.query.model import EncoderInfo
+    from tests.test_query_wave3 import FakeEncoder
+
+    monkeypatch.setattr(cache_mod, "cache_root", lambda: tmp_path / "cache")
+    monkeypatch.setattr(locate_mod, "model2vec_installed", lambda: True)
+    monkeypatch.setattr(
+        locate_mod,
+        "load_encoder",
+        lambda *args, **kwargs: (FakeEncoder(), EncoderInfo("fake-model", "test")),
+    )
+
+    assert main([str(react_app), "--warmup", "--offline"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["documents"] and payload["documents"] > 0
+    assert payload["projects"] == ["."]
+
+
+def test_warmup_rejects_query_flags(react_app: Path) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main([str(react_app), "--warmup", "--query", "what leads to /checkout?"])
+
+    assert excinfo.value.code == 2
+
+
+def test_warmup_reports_a_provisioning_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from rhumb.query import locate as locate_mod
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise locate_mod.ModelUnavailable("weights are not cached")
+
+    monkeypatch.setattr(locate_mod, "load_encoder", unavailable)
+
+    assert main(["--warmup", "--offline"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Error: weights are not cached" in captured.err

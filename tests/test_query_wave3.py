@@ -123,6 +123,47 @@ def test_documents_cover_every_kind_without_source_text(tmp_path: Path) -> None:
     assert "react-router" not in file_doc.text
 
 
+def test_build_outputs_are_never_indexed_as_project_files(tmp_path: Path) -> None:
+    """Generated bundles must not become locate results or cache churn.
+
+    `SKIP_DIRS` drives the source walk, and every corpus file becomes a `file`
+    document, so an unlisted build directory would add thousands of fake hits.
+    """
+    app = write_react_app(tmp_path)
+    noise = [
+        "node_modules/pkg",
+        "dist/assets",
+        "build/static",
+        "out/static",
+        ".next/static/chunks",
+        ".svelte-kit/output",
+        ".expo/web",
+        ".turbo/cache",
+        ".yarn/releases",
+        "coverage/lcov-report",
+        "venv/lib",
+    ]
+    for directory in noise:
+        generated = app / directory
+        generated.mkdir(parents=True, exist_ok=True)
+        (generated / "bundle.js").write_text("export const noise = 1;", encoding="utf-8")
+
+    built = docs_mod.build_documents(
+        corpus_mod.build(app, need_events=True), kinds=None, caps=object()
+    )
+    indexed = {
+        document.payload.get("path")
+        for document in built.documents
+        if document.kind == "file"
+    }
+
+    assert "src/pages/Checkout.tsx" in indexed
+    assert not any(
+        (path or "").startswith(tuple(directory.split("/")[0] for directory in noise))
+        for path in indexed
+    )
+
+
 def test_documents_assign_monorepo_files_to_the_deepest_project(tmp_path: Path) -> None:
     app = write_events_monorepo(tmp_path)
     corpus = corpus_mod.build(app, need_events=True)
@@ -401,8 +442,104 @@ def test_locate_require_vectors_errors_without_the_extra(
     monkeypatch.setattr(locate_mod, "model2vec_installed", lambda: False)
     app = write_react_app(tmp_path)
 
-    with pytest.raises(ValueError, match="query"):
+    with pytest.raises(ValueError, match="model2vec is not installed"):
         locate_mod.query_locate(app, "checkout", require_vectors=True)
+
+
+def test_weights_unavailable_falls_back_to_lexical_with_a_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Missing weights are a provisioning problem, not a broken codebase.
+
+    The default answer stays usable, but the envelope names the downgrade and
+    the warning explains how to fix it.
+    """
+    app = write_react_app(tmp_path)
+    monkeypatch.setattr(locate_mod, "model2vec_installed", lambda: True)
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise locate_mod.ModelUnavailable("could not load the vector model: no network")
+
+    monkeypatch.setattr(locate_mod, "load_encoder", unavailable)
+    diagnostics: dict = {}
+    payload = locate_mod.query_locate(app, "checkout", diagnostics=diagnostics)
+
+    semantic = next(
+        row for row in payload["capabilities"] if row["id"] == "semantic_search"
+    )
+    assert semantic["status"] == "used"
+    assert semantic["reason"] == "lexical-only: model weights unavailable"
+    assert "semantic_search_limited" in {row["kind"] for row in payload["unresolved"]}
+    assert payload["backend"] == env.BACKEND_LEXICAL
+    assert payload["model"] is None
+    assert diagnostics["vector_note"] == "model weights unavailable"
+    assert diagnostics["vector_warning"].startswith("could not load")
+
+
+def test_require_vectors_errors_when_weights_are_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = write_react_app(tmp_path)
+    monkeypatch.setattr(locate_mod, "model2vec_installed", lambda: True)
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        raise locate_mod.ModelUnavailable("weights are not cached")
+
+    monkeypatch.setattr(locate_mod, "load_encoder", unavailable)
+
+    with pytest.raises(ValueError, match="weights are not cached"):
+        locate_mod.query_locate(app, "checkout", require_vectors=True)
+
+
+def test_vectors_can_be_disabled_without_loading_the_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = write_react_app(tmp_path)
+
+    def unexpected(*args: object, **kwargs: object) -> None:
+        raise AssertionError("--no-vectors must not touch the encoder")
+
+    monkeypatch.setattr(locate_mod, "model2vec_installed", lambda: True)
+    monkeypatch.setattr(locate_mod, "load_encoder", unexpected)
+    diagnostics: dict = {}
+    payload = locate_mod.query_locate(app, "checkout", vectors=False, diagnostics=diagnostics)
+
+    semantic = next(
+        row for row in payload["capabilities"] if row["id"] == "semantic_search"
+    )
+    assert semantic["reason"] == "lexical-only: vectors disabled (--no-vectors)"
+    assert payload["backend"] == env.BACKEND_LEXICAL
+    assert diagnostics["vector_note"] == "vectors disabled (--no-vectors)"
+    assert "vector_warning" not in diagnostics
+
+
+def test_require_vectors_and_no_vectors_are_mutually_exclusive(tmp_path: Path) -> None:
+    app = write_react_app(tmp_path)
+
+    with pytest.raises(ValueError, match="require_vectors"):
+        locate_mod.query_locate(app, "checkout", vectors=False, require_vectors=True)
+
+
+def test_warm_retrieval_provisions_the_encoder_and_one_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cache_dir: Path
+) -> None:
+    encoder = FakeEncoder()
+    app = write_react_app(tmp_path)
+    monkeypatch.setattr(locate_mod, "model2vec_installed", lambda: True)
+    monkeypatch.setattr(
+        locate_mod,
+        "load_encoder",
+        lambda *args, **kwargs: (encoder, EncoderInfo("fake", "test")),
+    )
+
+    payload = locate_mod.warm_retrieval(app)
+
+    assert payload["status"] == "ready"
+    assert payload["model"]["name"] == "fake"
+    assert payload["vectors"] is True
+    assert payload["documents"] and payload["documents"] > 0
+    assert payload["projects"] == ["."]
+
 
 
 def test_locate_rejects_unknown_kind_and_bad_caps(tmp_path: Path) -> None:

@@ -37,6 +37,10 @@ dependencies = [
     "tree-sitter>=0.23.0",
     "tree-sitter-javascript>=0.23.0",
     "tree-sitter-typescript>=0.23.0",
+    # Semantic retrieval is on by default: the static encoder ships with the
+    # package, and only its ~33 MB of weights are fetched on first use
+    # (`rhumb --warmup`). Lexical retrieval degrades cleanly when they are absent.
+    "model2vec>=0.10,<0.11",
 ]
 
 [project.urls]
@@ -49,9 +53,9 @@ Issues = "https://github.com/satnam-sandhu/rhumb/issues"
 rhumb = "rhumb.cli:main"
 
 [project.optional-dependencies]
-query = [
-    "model2vec>=0.10,<0.11",
-]
+# Kept as an empty extra so existing `pip install "rhumb[query]"` installs keep
+# resolving; semantic retrieval is now part of the base install.
+query = []
 
 [dependency-groups]
 dev = [

@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.11"
 resolution-markers = [
     "python_full_version >= '3.12'",
@@ -656,14 +656,10 @@ name = "rhumb"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "model2vec" },
     { name = "tree-sitter" },
     { name = "tree-sitter-javascript" },
     { name = "tree-sitter-typescript" },
-]
-
-[package.optional-dependencies]
-query = [
-    { name = "model2vec" },
 ]
 
 [package.dev-dependencies]
@@ -674,7 +670,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "model2vec", marker = "extra == 'query'", specifier = ">=0.10,<0.11" },
+    { name = "model2vec", specifier = ">=0.10,<0.11" },
     { name = "tree-sitter", specifier = ">=0.23.0" },
     { name = "tree-sitter-javascript", specifier = ">=0.23.0" },
     { name = "tree-sitter-typescript", specifier = ">=0.23.0" },
