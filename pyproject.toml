@@ -1,7 +1,7 @@
 [project]
 name = "rhumb"
 version = "0.1.0"
-description = "Rhumb: constant-bearing journeys through your app. Static journey mapping from frontend source."
+description = "Rhumb: constant-bearing journeys through your app. Static journey and endpoint graphs from frontend and Python backend source."
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"

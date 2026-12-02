@@ -2,7 +2,7 @@
 
 > Constant-bearing journeys through your app.
 
-Static **user journey** graphs from frontend source — routes, navigation edges, and concrete paths. No runtime. No LLM in the extract path.
+Static **user journey** graphs from frontend source and **HTTP endpoint** graphs from Python backends — routes, navigation edges, concrete paths, and framework-composed API paths. No runtime. No LLM in the extract path.
 
 ### Live sample
 
@@ -513,6 +513,17 @@ Rhumb prefers a **flagged gap** over a silent wrong edge. Incomplete `ends` + no
 | Full TypeScript project typecheck | Miss-path binder is opt-in; default is tree-sitter syntax only |
 | Pixel / UX “screens” | We map **URL routes**, not visual screen names or analytics events |
 
+**Backend endpoint limits (`--endpoints`):**
+
+| Limit | Why |
+|-------|-----|
+| DRF `include(router.urls)` | ViewSet route expansion is not implemented — reported as a gap |
+| Route factories | `def create_app(): app = FastAPI()` is not executed; its routes are unknown-router gaps unless the app is module-level |
+| WebSocket routes | Not modelled as HTTP endpoints |
+| Django verbs | Django encodes no methods at the URL layer, so `methods` is `[]` and the handler is the evidence |
+| Client → endpoint linking | Frontend `fetch("/api/x")` is not yet matched to backend routes; canonical paths are ready for it |
+| Non-Python backends | Go/Java/Ruby/PHP/C# extractors are not built |
+
 **Also not claimed:**
 
 - 100% of sidebar / marketing links will resolve
@@ -532,19 +543,33 @@ Read `gaps[].message` + `source_file` to see what to fix or ignore. Empty `gaps`
 | `NavEdge` | link / navigate / redirect transition |
 | `JourneyPath` | ordered URL steps (`/a → /b → /c`) |
 | `JourneyGap` | unresolved target or conflict |
+| `EndpointGraph` | endpoints, gaps, meta for one backend project + framework |
+| `EndpointNode` | `METHODS /path` + handler + source evidence |
+| `EndpointGap` | unresolved route path, include, mount, or file |
 
 ```python
 from rhumb import JourneyGraph, RouteNode, NavEdge, Confidence
+from rhumb import EndpointGraph, EndpointNode, EndpointGap
 ```
 
 ## How it works
+
+Frontend journeys:
 
 1. Detect frontend framework(s) from `package.json`
 2. Extract routes (config AST, filesystem, or generated route tree)
 3. Scan navigation (`Link`, `navigate`, `redirect`, …) via tree-sitter (+ TypeScript binder on miss)
 4. Enumerate journey paths, group by **end route**, attach **gaps** → JSON envelope
 
-See `docs/journey-architecture.md` for the plugin model.
+Python endpoints (`--endpoints`):
+
+1. Detect backend projects from `pyproject.toml` / `requirements*.txt` / `Pipfile` / `setup.*` (import-scan fallback)
+2. Parse each `.py` with `ast` — never import or execute it
+3. Compose router/blueprint prefixes with include mounts (or walk the Django URLconf tree)
+4. Normalize paths, attach **gaps** → JSON envelope
+
+See `docs/journey-architecture.md` for the frontend plugin model and
+`docs/endpoints-python.md` for backend extraction rules.
 
 ## License
 

@@ -1,6 +1,7 @@
 """Rhumb — constant-bearing journeys through your app.
 
-Static user journey graphs from frontend source.
+Static user journey graphs from frontend source and HTTP endpoint graphs from
+Python backends.
 
 Install::
 
@@ -15,6 +16,7 @@ Library::
 CLI::
 
     rhumb ./my-app --journey
+    rhumb ./backend --endpoints
 """
 
 from __future__ import annotations
