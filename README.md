@@ -34,13 +34,22 @@ Rhumb uses **44% fewer tokens and is 42% cheaper** than a grep/read agent loop,
 and **46% fewer / 42% cheaper** than Graphify. Per correct answer the gap widens
 to **51–55% fewer** tokens, because it does not spend budget flailing.
 
-The tool result itself is smaller still — 321–347 tokens vs 1.6 K for a Graphify
-query and 1 K–188 K for the raw grep hit set — but the end-to-end saving is 44%,
-not 99%: a careful agent still spends most of its tokens verifying the edit site.
-Both numbers are in the method doc.
+When both graph tools return the correct file, the answer payload itself is the
+cleanest comparison — same correctness, different result size:
 
-Method, caveats (including the task Graphify wins), raw harness, and the rules
-for quoting these numbers: [`docs/token-economics.md`](docs/token-economics.md).
+| Task | Graphify result (rank) | Rhumb result (rank) | Rhumb advantage |
+|---|---:|---:|---:|
+| Product Health investigation started | 1,668 (#1) | **347 (#1)** | 4.8× smaller |
+| Aha page | 1,647 (#1) | **324 (#1)** | 5.1× smaller |
+| Start Activation button | 1,646 (#3) | **321 (#1)** | 5.1× smaller |
+
+The raw grep hit set is larger still — 1 K–190 K tokens across these tasks — but
+that is a file list to read, not a ranked answer. The end-to-end saving is 44%,
+not 99%, because a careful agent still spends most of its tokens verifying the
+edit site; both numbers are in the method doc.
+
+Method, caveats (including where these tasks flatter Rhumb), the harness, and the
+rules for quoting these numbers: [`docs/token-economics.md`](docs/token-economics.md).
 Reproduce with [`bench/token_economics/`](bench/token_economics/).
 
 ## Framework support

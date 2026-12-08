@@ -86,13 +86,18 @@ fixtures excluded. `rank` is where the ground-truth file appears.
 | Task | grep hit set (files) | Graphify | Rhumb | rhumb rank | graphify rank |
 |---|---:|---:|---:|---:|---:|
 | Product Health start | 44,215 (11) | 1,668 | **347** | 1 | 1 |
-| Aha page | 188,172 (59) | 1,647 | **335** | 1 | 3 |
+| Aha page | 189,876 (59) | 1,647 | **324** | 1 | 1 |
 | Start Activation button | 1,086 (2) | 1,646 | **321** | 1 | 3 |
 | Negative control | 0 | 1,803 | **49** (abstains) | — | none |
 
+On the three hit tasks both graph tools returned a correct file, so the payload
+gap is not an accuracy artifact: Graphify's traversal costs ~5× Rhumb's five
+ranked files at the same correctness (and ranks the Activation-button file third,
+not first).
+
 This is why the end-to-end saving is 44% and not 99%: the tool result shrinks
-~5× vs Graphify and ~130–560× vs the raw grep hit set, but a careful agent still
-spends 6–24 K tokens confirming the edit site. Quote the payload number and the
+~5× vs Graphify at equal correctness and ~130–590× vs the raw grep hit set, but
+a careful agent still spends 6–24 K tokens confirming the edit site. Quote the payload number and the
 task number as **different claims**.
 
 ## What the first run got wrong (kept as method warnings)
