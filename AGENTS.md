@@ -96,8 +96,18 @@ config — do not rename it.
 - `--endpoints` bypasses `run_prerequisites`/`analysis.scan_project` on purpose:
   a Python backend has no `package.json`, and `.py` is deliberately **not** in
   `CODE_EXTENSIONS`, so frontend journey/locate behavior cannot change.
+- `bench/token_economics/` is measurement, not product code: `measure.py` is the
+  deterministic discovery-cost proxy and `agent_bench.py` is the Anthropic
+  tool-use loop. Nothing under `src/rhumb/` imports it; keep it stdlib-only
+  (`anthropic` is pulled in on demand with `uv run --with anthropic`).
 
 ## Invariants and gotchas
+
+- Token/cost claims come from `bench/token_economics/`. The deterministic proxy
+  is not the claim — `agent_bench.py` is. Every published number names the repo
+  shape, tool versions, commit, and date, quotes the `--format text` surface an
+  agent actually pays for, and includes the task Rhumb does not win.
+  `docs/token-economics.md` is the method and caveat log.
 
 - Gap-first is a product decision: unresolved routes/edges become
   `JourneyGap`s instead of guessed edges. Incomplete `ends` + non-empty `gaps`

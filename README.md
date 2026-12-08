@@ -12,6 +12,37 @@ Ran on the public [TanStack Router kitchen-sink](https://github.com/TanStack/rou
 
 Checked-in output: [`examples/tanstack-kitchen-sink/journeys.json`](examples/tanstack-kitchen-sink/journeys.json) (`ends` + real `gaps` from dynamic nav). How to reproduce: [examples/tanstack-kitchen-sink/README.md](examples/tanstack-kitchen-sink/README.md).
 
+### Token economics (measured)
+
+An agent asked to instrument a known activation moment ("when a user starts a
+Product Health investigation") first has to find the code that owns it. Same
+task, same model (`claude-sonnet-5-5`), same prompt, 3 runs per cell, on a
+production TanStack Router app — 43 routes, 457 files under `src/`. All runs
+answered correctly, so this is cost, not an accuracy trade-off.
+
+Total tokens = every prompt token billed + output. Cost at $2 / $10 per Mtok:
+
+| Task, in product words | grep / read | Graphify | Rhumb |
+|---|---:|---:|---:|
+| Product Health investigation started | 14,157 | 19,547 | **6,698** |
+| Aha page | 18,682 | 13,398 | **8,687** |
+| Start Activation button | 40,861 | 28,515 | **23,825** |
+| Negative control ("kubernetes deployment") | 11,437 | 27,225 | **8,333** |
+| **All four** | **85,137 / $0.204** | **88,685 / $0.202** | **47,543 / $0.118** |
+
+Rhumb uses **44% fewer tokens and is 42% cheaper** than a grep/read agent loop,
+and **46% fewer / 42% cheaper** than Graphify. Per correct answer the gap widens
+to **51–55% fewer** tokens, because it does not spend budget flailing.
+
+The tool result itself is smaller still — 321–347 tokens vs 1.6 K for a Graphify
+query and 1 K–188 K for the raw grep hit set — but the end-to-end saving is 44%,
+not 99%: a careful agent still spends most of its tokens verifying the edit site.
+Both numbers are in the method doc.
+
+Method, caveats (including the task Graphify wins), raw harness, and the rules
+for quoting these numbers: [`docs/token-economics.md`](docs/token-economics.md).
+Reproduce with [`bench/token_economics/`](bench/token_economics/).
+
 ## Framework support
 
 | Framework | Status | Notes |

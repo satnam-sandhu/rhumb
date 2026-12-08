@@ -1,0 +1,9 @@
+{
+  "_note": "Fill in USD per million tokens from the provider's current price page and record the date. Do not copy these placeholders into a published claim.",
+  "date": "YYYY-MM-DD",
+  "model": "<provider>/<model-id>",
+  "input": 0.0,
+  "output": 0.0,
+  "cache_read": 0.0,
+  "cache_write": 0.0
+}

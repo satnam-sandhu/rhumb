@@ -55,6 +55,12 @@
   `RHUMB_RUN_EVAL=1 uv run pytest -m eval -q`.
 - Docs: `docs/wave-3-model.md`, `docs/wave-3-baseline.md`,
   `docs/wave-3-eval.md`, `docs/wave-3-semble-decision.md`.
+- `bench/token_economics/`: instrumentation-task cost benchmark against a
+  no-tool agent loop and Graphify. `measure.py` is the deterministic payload
+  comparison, `agent_bench.py` the model loop, `summarize.py` the total-token /
+  cost aggregation. `docs/token-economics.md` records the pilot (production
+  TanStack app, Sonnet 5.5, 3 runs): Rhumb uses 44% fewer tokens and is 42%
+  cheaper than grep/read, 46% fewer / 42% cheaper than Graphify.
 
 ### Deferred
 

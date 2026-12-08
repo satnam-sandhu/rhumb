@@ -1,0 +1,47 @@
+{
+  "bytes_per_token": 4,
+  "note": "Instrumentation tasks: every question is a plain-words activation moment that requires locating the code where an analytics capture belongs. `ground_truth` lists every defensible capture site (preferred first); the first benchmark run proved a single-file label is wrong for two of these. `grep_terms` is what a competent engineer types into grep for the same question; it is deliberately generous to the baseline.",
+  "tasks": [
+    {
+      "id": "start-product-health",
+      "repo": "helix-dashboard",
+      "question": "where is a product health investigation started",
+      "grep_terms": ["product health"],
+      "ground_truth": [
+        "src/features/investigations/startProductHealth.ts",
+        "src/features/landing-chatbot/components/ChatShell.tsx"
+      ],
+      "expect": "hit"
+    },
+    {
+      "id": "aha-page-view",
+      "repo": "helix-dashboard",
+      "question": "where is the aha page",
+      "grep_terms": ["aha"],
+      "ground_truth": [
+        "src/routes/project.$projectId.aha.tsx",
+        "src/features/report-ui/aha/AhaScreen.tsx"
+      ],
+      "expect": "hit"
+    },
+    {
+      "id": "start-activation-click",
+      "repo": "helix-dashboard",
+      "question": "where is the start activation button",
+      "grep_terms": ["activation button", "StartActivationButton"],
+      "ground_truth": [
+        "src/features/investigations/components/StartActivationButton.tsx",
+        "src/features/investigations/startActivation.ts"
+      ],
+      "expect": "hit"
+    },
+    {
+      "id": "negative-control",
+      "repo": "helix-dashboard",
+      "question": "where is the kubernetes deployment handled",
+      "grep_terms": ["kubernetes"],
+      "ground_truth": [],
+      "expect": "abstain"
+    }
+  ]
+}
