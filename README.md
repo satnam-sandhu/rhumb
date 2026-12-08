@@ -76,6 +76,26 @@ Backend endpoints are a separate mode (`--endpoints`), not a journey plugin:
 | Flask | **Supported** | `@route`/verb decorators, `Blueprint(url_prefix=)`, `register_blueprint` |
 | Django | **Supported** | `urlpatterns`, `path`/`re_path`, `include()` trees, `ROOT_URLCONF` |
 | DRF routers | Reported as a gap | `include(router.urls)` is not expanded |
+| Litestar | Coming soon | `@get`/`@route` handlers, `Router(path=)` |
+| Sanic | Coming soon | `@app.get`, `Blueprint(url_prefix=)` |
+| Quart | Coming soon | Flask-compatible async API — same engine as Flask |
+| Starlette | Coming soon | `Route` / `Mount` tables (also appears under FastAPI) |
+| Falcon | Coming soon | `add_route` + resource classes |
+| Pyramid | Coming soon | `add_route` / `add_view` config scan |
+| Tornado | Coming soon | `Application([(pattern, Handler)])` |
+| Django Ninja | Coming soon | `NinjaAPI`, `Router`, decorators |
+| Bottle | Coming soon | `@route` decorators (single-file apps) |
+| Express / Fastify / NestJS | Exploratory | Node/TS — would reuse the existing tree-sitter JS parser |
+| Gin / Echo / Fiber | Exploratory | Go — needs a new language frontend |
+| Rails | Exploratory | Ruby — needs a new language frontend |
+| Spring Boot | Exploratory | Java/Kotlin — needs a new language frontend |
+| ASP.NET | Exploratory | C# — needs a new language frontend |
+| Laravel | Exploratory | PHP — needs a new language frontend |
+
+Detection currently recognizes only the three **Supported** Python rows; `--endpoints`
+parses Python only, so the **Exploratory** rows need a new language frontend and are
+not scheduled. The Python rows reuse the same `ast` router engine, so they are
+additive rather than a rethink.
 
 ## Prerequisites
 

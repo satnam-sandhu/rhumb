@@ -79,3 +79,16 @@ from `ROOT_URLCONF`. A gap never replaces a guessed endpoint.
   handler name is the evidence.
 - Client → endpoint linking (frontend `fetch("/api/x")`) is not built yet; the
   canonical path is what a linker will match on.
+
+## Planned coverage
+
+Detection and extraction ship for FastAPI, Flask, and Django. The same `ast`
+router engine can absorb the other Python frameworks without a new parser —
+Litestar, Sanic, Quart (Flask-compatible), Starlette, Falcon, Pyramid, Tornado,
+Django Ninja, and Bottle.
+
+Non-Python backends are not scheduled. They need a language frontend of their
+own, which is why they are marked **Exploratory** in the README:
+Express/Fastify/NestJS (Node/TS, could reuse `journeys/parse_js.py`), Gin/Echo/
+Fiber (Go), Rails (Ruby), Spring Boot (Java/Kotlin), ASP.NET (C#), and Laravel
+(PHP).
