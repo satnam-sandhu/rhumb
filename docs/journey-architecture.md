@@ -92,7 +92,7 @@ Path enum + end-route JSON stay shared — no rewrite.
 | `remix` | Filesystem | `parse_js` for nav | Planned |
 | `angular` | TS `Routes` arrays | `parse_js` | Planned |
 | `vite-react` | Often no router | Thin / delegate if RR present | Planned |
-| `vue-router` | Router TS + `.vue` | Vue SFC compiler + `parse_js` | Stub |
+| `vue-router` | Router TS + `.vue` | SFC template parser + `parse_js` | Live (router config + SFC nav) |
 | `sveltekit` | `src/routes` + `.svelte` | Svelte parser + `parse_js` for hooks | Stub |
 
 ## Shared types (contract)

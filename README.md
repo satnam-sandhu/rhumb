@@ -59,7 +59,7 @@ Reproduce with [`bench/token_economics/`](bench/token_economics/).
 | React Router | **Supported** | Config / JSX routes + Link / navigate / redirect |
 | TanStack Router | **Supported** | FS + `routeTree.gen.ts` + virtual routes + nav |
 | Expo Router | **Supported** | Filesystem `app/` + Link / `router.*` |
-| Vue Router | Coming soon | Stub registered — SFC + router TS planned |
+| Vue Router | **Supported** | Router TS/JS config + `.vue` RouterLink / router.push |
 | SvelteKit | Coming soon | Stub registered — `src/routes` + Svelte nav planned |
 | Next.js | **Supported** | `app/` / `pages/` filesystem + Link / router / redirects |
 | Remix | Coming soon | Filesystem routes + nav |
