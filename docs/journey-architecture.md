@@ -86,7 +86,7 @@ Path enum + end-route JSON stay shared — no rewrite.
 | Framework id | Route strategy | Parser extras | Status |
 |--------------|----------------|---------------|--------|
 | `react-router` | Config AST / JSX | `parse_js` | Live (tree-sitter + nav + journeys) |
-| `next` | Filesystem `app/` `pages/` | `parse_js` for Link / redirects | Planned |
+| `next` | Filesystem `app/` `pages/` | `parse_js` for Link / router / redirects | Live (App + Pages Router) |
 | `tanstack-router` | FS + `routeTree.gen.ts` + virtual | `parse_js` | Live (Phase 1–3) — see [`journey-tanstack-router.md`](./journey-tanstack-router.md) |
 | `expo-router` | Filesystem `app/` | `parse_js` for Link / router.* | Live (Phase 1–3) — see [`journey-expo-router.md`](./journey-expo-router.md) |
 | `remix` | Filesystem | `parse_js` for nav | Planned |

@@ -61,7 +61,7 @@ Reproduce with [`bench/token_economics/`](bench/token_economics/).
 | Expo Router | **Supported** | Filesystem `app/` + Link / `router.*` |
 | Vue Router | Coming soon | Stub registered — SFC + router TS planned |
 | SvelteKit | Coming soon | Stub registered — `src/routes` + Svelte nav planned |
-| Next.js | Coming soon | `app/` / `pages/` filesystem + Link / redirects |
+| Next.js | **Supported** | `app/` / `pages/` filesystem + Link / router / redirects |
 | Remix | Coming soon | Filesystem routes + nav |
 | Angular | Coming soon | TS `Routes` arrays |
 | Vite + React (no router) | Coming soon | Thin / delegate when React Router present |
