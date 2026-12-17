@@ -90,7 +90,7 @@ Path enum + end-route JSON stay shared — no rewrite.
 | `tanstack-router` | FS + `routeTree.gen.ts` + virtual | `parse_js` | Live (Phase 1–3) — see [`journey-tanstack-router.md`](./journey-tanstack-router.md) |
 | `expo-router` | Filesystem `app/` | `parse_js` for Link / router.* | Live (Phase 1–3) — see [`journey-expo-router.md`](./journey-expo-router.md) |
 | `remix` | Filesystem | `parse_js` for nav | Planned |
-| `angular` | TS `Routes` arrays | `parse_js` | Planned |
+| `angular` | TS `Routes` arrays | `parse_js` + template parser | Live (Routes + router nav) |
 | `vite-react` | Often no router | Thin / delegate if RR present | Planned |
 | `vue-router` | Router TS + `.vue` | SFC template parser + `parse_js` | Live (router config + SFC nav) |
 | `sveltekit` | `src/routes` + `.svelte` | Svelte parser + `parse_js` for hooks | Stub |

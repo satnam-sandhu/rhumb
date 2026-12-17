@@ -195,9 +195,8 @@ def _candidate_files(base: Path) -> list[Path]:
     candidates: list[Path] = []
     if base.suffix:
         candidates.append(base)
-    else:
-        candidates.extend(base.with_suffix(ext) for ext in MODULE_EXTENSIONS)
-        candidates.extend(base / f"index{ext}" for ext in MODULE_EXTENSIONS)
+    candidates.extend(Path(str(base) + ext) for ext in MODULE_EXTENSIONS)
+    candidates.extend(base / f"index{ext}" for ext in MODULE_EXTENSIONS)
     return candidates
 
 

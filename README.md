@@ -63,7 +63,7 @@ Reproduce with [`bench/token_economics/`](bench/token_economics/).
 | SvelteKit | Coming soon | Stub registered — `src/routes` + Svelte nav planned |
 | Next.js | **Supported** | `app/` / `pages/` filesystem + Link / router / redirects |
 | Remix | Coming soon | Filesystem routes + nav |
-| Angular | Coming soon | TS `Routes` arrays |
+| Angular | **Supported** | TS `Routes` arrays + templates / router.navigate |
 | Vite + React (no router) | Coming soon | Thin / delegate when React Router present |
 
 Detection already recognizes several of the “coming soon” stacks from `package.json`; journey extraction ships only for the **Supported** rows today.

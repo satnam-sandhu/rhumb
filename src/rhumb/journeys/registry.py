@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from rhumb.journeys.base import JourneyExtractor
+from rhumb.journeys.angular import AngularExtractor
 from rhumb.journeys.expo_router import ExpoRouterExtractor
 from rhumb.journeys.next import NextExtractor
 from rhumb.journeys.react_router import ReactRouterExtractor
@@ -15,8 +16,9 @@ EXTRACTORS: dict[str, JourneyExtractor] = {
     "expo-router": ExpoRouterExtractor(),
     "tanstack-router": TanStackRouterExtractor(),
     "next": NextExtractor(),
-    # Future / stub — same registry, swap impl when ready:
+    "angular": AngularExtractor(),
     "vue-router": VueRouterExtractor(),
+    # Future / stub — same registry, swap impl when ready:
     "sveltekit": SvelteKitExtractor(),
 }
 
