@@ -64,9 +64,11 @@ Reproduce with [`bench/token_economics/`](bench/token_economics/).
 | Next.js | **Supported** | `app/` / `pages/` filesystem + Link / router / redirects |
 | Remix | **Supported** | `app/routes` file conventions + Link / navigate / redirects |
 | Angular | **Supported** | TS `Routes` arrays + templates / router.navigate |
-| Vite + React (no router) | Coming soon | Thin / delegate when React Router present |
+| Vite + React (no router) | Detected, skipped | No router graph; projects using React Router are detected as React Router instead |
 
-Detection already recognizes several of the “coming soon” stacks from `package.json`; journey extraction ships only for the **Supported** rows today.
+Every **Supported** row has a registered journey extractor and is detected from
+`package.json` (with monorepo package roots). Vite + React without a router is
+recognized but intentionally skipped until there is a route graph to extract.
 
 Backend endpoints are a separate mode (`--endpoints`), not a journey plugin:
 
@@ -568,7 +570,7 @@ Rhumb prefers a **flagged gap** over a silent wrong edge. Incomplete `ends` + no
 | Runtime-only routes | Paths built only after fetch / feature flags / CMS |
 | Fully dynamic targets | `navigate(variable)`, `to={href}` with no static string |
 | Cross-package deep links | Nav in one package to a route owned by another (unless both scanned) |
-| Non-JS / coming-soon frameworks | Detected sometimes; extract may be stub or skipped |
+| Vite + React without a router | Detected, but no router graph exists to extract; non-JS frontends are not detected |
 | Auth / permission branches | Who *may* open a screen is not modeled — only static graph edges |
 | Full TypeScript project typecheck | Miss-path binder is opt-in; default is tree-sitter syntax only |
 | Pixel / UX “screens” | We map **URL routes**, not visual screen names or analytics events |
@@ -617,8 +619,8 @@ from rhumb import EndpointGraph, EndpointNode, EndpointGap
 Frontend journeys:
 
 1. Detect frontend framework(s) from `package.json`
-2. Extract routes (config AST, filesystem, or generated route tree)
-3. Scan navigation (`Link`, `navigate`, `redirect`, …) via tree-sitter (+ TypeScript binder on miss)
+2. Extract routes (config AST, filesystem, generated route tree, or framework route files)
+3. Scan navigation (`Link`, `routerLink`, `goto`, `navigate`, `redirect`, …) via tree-sitter (+ framework template/SFC parsers and TypeScript miss-path)
 4. Enumerate journey paths, group by **end route**, attach **gaps** → JSON envelope
 
 Python endpoints (`--endpoints`):
