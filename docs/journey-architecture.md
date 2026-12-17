@@ -36,8 +36,11 @@ src/rhumb/
     react_router.py          # live plugin
     expo_router.py           # live plugin (filesystem + nav)
     tanstack_router.py       # live plugin (gen/FS + nav)
-    vue_router.py            # stub (SFC + router TS later)
-    sveltekit.py             # stub (filesystem + Svelte parser later)
+    next.py                  # live plugin (App/Pages Router + nav)
+    angular.py               # live plugin (Routes arrays + templates/nav)
+    vue_router.py            # live plugin (router TS + Vue SFC nav)
+    sveltekit.py             # live plugin (filesystem + Svelte markup/script nav)
+    remix.py                 # live plugin (app/routes + Remix nav)
 ```
 
 Add a framework: new module implementing `JourneyExtractor` + one line in `EXTRACTORS`.
@@ -89,11 +92,11 @@ Path enum + end-route JSON stay shared — no rewrite.
 | `next` | Filesystem `app/` `pages/` | `parse_js` for Link / router / redirects | Live (App + Pages Router) |
 | `tanstack-router` | FS + `routeTree.gen.ts` + virtual | `parse_js` | Live (Phase 1–3) — see [`journey-tanstack-router.md`](./journey-tanstack-router.md) |
 | `expo-router` | Filesystem `app/` | `parse_js` for Link / router.* | Live (Phase 1–3) — see [`journey-expo-router.md`](./journey-expo-router.md) |
-| `remix` | Filesystem | `parse_js` for nav | Planned |
+| `remix` | Filesystem `app/routes` | `parse_js` + React nav | Live (routes + Link/navigate/redirect) |
 | `angular` | TS `Routes` arrays | `parse_js` + template parser | Live (Routes + router nav) |
 | `vite-react` | Often no router | Thin / delegate if RR present | Planned |
 | `vue-router` | Router TS + `.vue` | SFC template parser + `parse_js` | Live (router config + SFC nav) |
-| `sveltekit` | `src/routes` + `.svelte` | Svelte parser + `parse_js` for hooks | Stub |
+| `sveltekit` | `src/routes` + `.svelte` | Svelte parser + `parse_js` for scripts | Live (filesystem routes + markup/script nav) |
 
 ## Shared types (contract)
 
@@ -109,7 +112,7 @@ Plugins must not invent a parallel final API.
 - Deterministic: same tree → same graph.
 - Cost bounded: O(candidate files), not O(whole monorepo × typecheck).
 - Pin parser versions; golden fixtures per framework major.
-- Registry is the extension point — Vue/Svelte/Next land without rewriting React Router.
+- Registry is the extension point — Vue/Svelte/Next/Angular/Remix land without rewriting React Router.
 
 ## Ship order
 

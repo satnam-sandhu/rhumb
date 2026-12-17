@@ -60,9 +60,9 @@ Reproduce with [`bench/token_economics/`](bench/token_economics/).
 | TanStack Router | **Supported** | FS + `routeTree.gen.ts` + virtual routes + nav |
 | Expo Router | **Supported** | Filesystem `app/` + Link / `router.*` |
 | Vue Router | **Supported** | Router TS/JS config + `.vue` RouterLink / router.push |
-| SvelteKit | Coming soon | Stub registered — `src/routes` + Svelte nav planned |
+| SvelteKit | **Supported** | `src/routes` + `+page` / `+layout` + Svelte markup/goto/redirect |
 | Next.js | **Supported** | `app/` / `pages/` filesystem + Link / router / redirects |
-| Remix | Coming soon | Filesystem routes + nav |
+| Remix | **Supported** | `app/routes` file conventions + Link / navigate / redirects |
 | Angular | **Supported** | TS `Routes` arrays + templates / router.navigate |
 | Vite + React (no router) | Coming soon | Thin / delegate when React Router present |
 

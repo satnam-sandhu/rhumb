@@ -5,6 +5,7 @@ from rhumb.journeys.angular import AngularExtractor
 from rhumb.journeys.expo_router import ExpoRouterExtractor
 from rhumb.journeys.next import NextExtractor
 from rhumb.journeys.react_router import ReactRouterExtractor
+from rhumb.journeys.remix import RemixExtractor
 from rhumb.journeys.sveltekit import SvelteKitExtractor
 from rhumb.journeys.tanstack_router import TanStackRouterExtractor
 from rhumb.journeys.vue_router import VueRouterExtractor
@@ -17,8 +18,8 @@ EXTRACTORS: dict[str, JourneyExtractor] = {
     "tanstack-router": TanStackRouterExtractor(),
     "next": NextExtractor(),
     "angular": AngularExtractor(),
+    "remix": RemixExtractor(),
     "vue-router": VueRouterExtractor(),
-    # Future / stub — same registry, swap impl when ready:
     "sveltekit": SvelteKitExtractor(),
 }
 
