@@ -122,7 +122,14 @@ def iter_files(root: Path, *, extra_skip: Iterable[str] = ()) -> Iterator[Path]:
     for dirpath, dirnames, filenames in os.walk(resolved):
         dirnames[:] = sorted(name for name in dirnames if name not in skip)
         for name in sorted(filenames):
-            yield Path(dirpath) / name
+            candidate = Path(dirpath) / name
+            if candidate.is_symlink():
+                try:
+                    if not candidate.resolve().is_relative_to(resolved):
+                        continue
+                except OSError:
+                    continue
+            yield candidate
 
 
 def detect_all_frameworks(project_path: Path) -> list[FrameworkDetection]:

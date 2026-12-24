@@ -35,7 +35,7 @@ def _mini_tanstack(tmp: Path) -> Path:
 
 
 def test_package_version_and_exports() -> None:
-    assert rhumb.__version__ == "0.1.0"
+    assert rhumb.__version__ == "0.2.0"
     assert callable(extract_journeys)
     assert callable(analyze)
 

@@ -359,18 +359,15 @@ def detection_dir(scan_root: Path, detection: Any) -> Path:
     return resolve_project_dir(Path(scan_root).resolve(), detection.root).resolve()
 
 
-def link_events(index: EventIndex, graph: JourneyGraph) -> dict[EventKey, tuple[LinkedRoute, ...]]:
-    """Attach every event name in ``index`` to the routes that can explain it.
-
-    Methods, in order, all candidates returned:
-
-    ``page_file``       the capture lives in the route's page component file
-    ``layout``          the capture lives in a layout file used by those routes
-    ``component_stem``  file stems match (``Checkout.tsx`` ↔ ``Checkout``)
-    """
+def _route_file_maps(
+    graph: JourneyGraph,
+) -> tuple[
+    dict[str, list[tuple[str, Confidence]]],
+    dict[str, list[str]],
+    dict[str, list[str]],
+]:
+    """Build the shared file → route lookup tables used by every linker."""
     project_dir = Path(graph.project_root)
-
-    #: file (or declared component path) → [(route, confidence)]
     page_map: dict[str, list[tuple[str, Confidence]]] = {}
     layout_map: dict[str, list[str]] = {}
     stem_map: dict[str, list[str]] = {}
@@ -402,19 +399,65 @@ def link_events(index: EventIndex, graph: JourneyGraph) -> dict[EventKey, tuple[
         if stem:
             stem_map.setdefault(stem, []).append(route.url_path)
 
+    return page_map, layout_map, stem_map
+
+
+def _linked_methods(
+    source_file: str,
+    *,
+    page_map: dict[str, list[tuple[str, Confidence]]],
+    layout_map: dict[str, list[str]],
+    stem_map: dict[str, list[str]],
+) -> list[LinkedRoute]:
+    methods: list[LinkedRoute] = []
+    for route_path, confidence in page_map.get(source_file, ()):
+        methods.append(LinkedRoute(route_path, LINK_METHOD_PAGE_FILE, confidence))
+    if not methods:
+        for route_path in layout_map.get(source_file, ()):
+            methods.append(LinkedRoute(route_path, LINK_METHOD_LAYOUT, Confidence.MEDIUM))
+    if not methods:
+        for route_path in stem_map.get(_stem(source_file) or "", ()):
+            methods.append(
+                LinkedRoute(route_path, LINK_METHOD_STEM, Confidence.MEDIUM)
+            )
+    return methods
+
+
+def link_source_file(graph: JourneyGraph, source_file: str) -> tuple[str, ...]:
+    """Routes associated with one project-relative source file, sorted unique.
+
+    Uses the same evidence precedence as :func:`link_events`: page file, then
+    layout, then component-stem match. Shared files link to every candidate.
+    """
+    page_map, layout_map, stem_map = _route_file_maps(graph)
+    methods = _linked_methods(
+        source_file,
+        page_map=page_map,
+        layout_map=layout_map,
+        stem_map=stem_map,
+    )
+    return tuple(sorted({method.route for method in methods}))
+
+
+def link_events(index: EventIndex, graph: JourneyGraph) -> dict[EventKey, tuple[LinkedRoute, ...]]:
+    """Attach every event name in ``index`` to the routes that can explain it.
+
+    Methods, in order, all candidates returned:
+
+    ``page_file``       the capture lives in the route's page component file
+    ``layout``          the capture lives in a layout file used by those routes
+    ``component_stem``  file stems match (``Checkout.tsx`` ↔ ``Checkout``)
+    """
+    page_map, layout_map, stem_map = _route_file_maps(graph)
+
     by_name: dict[str, list[LinkedRoute]] = {}
     for record in index.records:
-        methods: list[LinkedRoute] = []
-        for route_path, confidence in page_map.get(record.source_file, ()):
-            methods.append(LinkedRoute(route_path, LINK_METHOD_PAGE_FILE, confidence))
-        if not methods:
-            for route_path in layout_map.get(record.source_file, ()):
-                methods.append(LinkedRoute(route_path, LINK_METHOD_LAYOUT, Confidence.MEDIUM))
-        if not methods:
-            for route_path in stem_map.get(_stem(record.source_file) or "", ()):
-                methods.append(
-                    LinkedRoute(route_path, LINK_METHOD_STEM, Confidence.MEDIUM)
-                )
+        methods = _linked_methods(
+            record.source_file,
+            page_map=page_map,
+            layout_map=layout_map,
+            stem_map=stem_map,
+        )
         if not methods:
             continue
         bucket = by_name.setdefault(record.name, [])

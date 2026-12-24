@@ -39,6 +39,15 @@ config — do not rename it.
 
 - `src/rhumb/journey.py` (singular) is orchestration/API for `--journey`, **not**
   a framework plugin. Plugins live in `src/rhumb/journeys/` (plural).
+- `src/rhumb/bundle/` is the agent-bundle writer (`--agent-bundle`): deterministic
+  JSONL + manifest, token-bounded line chunks (`rhumb.token_window.v1`), and
+  local pinned-model embeddings. No provider/model credentials or flags. It
+  consumes `events.py`, `flags.py`, `handlers.py`, routes/journeys, and forces
+  failure/abort on any embedding or validation error. Contract and deviations:
+  `docs/agent-bundle.md`. `flags.py` mirrors the event detector/name-ladder
+  rules (import-gated, unresolved names become gaps); `handlers.py` is an
+  explicitly heuristic candidate extractor, not a proof graph. Never change
+  `--journey` output for the bundle.
 - `src/rhumb/query/` is the query layer: `funnels.py` (scopes, caps, absence,
   route *and* event targets), `intent.py` (text → intent/target, pure),
   `corpus.py` (scan/extract + optional event scan; the lower layer),

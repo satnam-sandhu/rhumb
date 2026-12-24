@@ -70,6 +70,27 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Detect PostHog initialization and instrumentation",
     )
     parser.add_argument(
+        "--agent-bundle",
+        metavar="DIR",
+        default=None,
+        help=(
+            "Write a rhumb.agent.v1 bundle (mappings, chunks, local pinned "
+            "embeddings) to DIR atomically; print manifest.json on success"
+        ),
+    )
+    parser.add_argument(
+        "--max-files",
+        type=int,
+        default=None,
+        help="Agent bundle file cap (default 3000)",
+    )
+    parser.add_argument(
+        "--max-chunks",
+        type=int,
+        default=None,
+        help="Agent bundle chunk cap (default 4000)",
+    )
+    parser.add_argument(
         "--verbose",
         "-v",
         action="store_true",
@@ -271,6 +292,7 @@ def _warmup_conflict(args: argparse.Namespace) -> bool:
         or args.journey
         or args.instrument
         or args.endpoints
+        or args.agent_bundle is not None
     )
 
 
@@ -306,13 +328,31 @@ def main(argv: list[str] | None = None) -> int:
         if _warmup_conflict(args):
             parser.error(
                 "--warmup cannot be combined with --journey, --instrument, "
-                "--endpoints, or query mode"
+                "--endpoints, --agent-bundle, or query mode"
             )
         try:
             return _run_warmup(args)
         except ValueError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return EXIT_ERROR
+
+    if args.agent_bundle is not None:
+        if query_mode or args.journey or args.instrument or args.endpoints:
+            parser.error(
+                "--agent-bundle cannot be combined with --journey, --endpoints, "
+                "--instrument, or query mode"
+            )
+        if args.path is None:
+            parser.error("a project path is required for --agent-bundle")
+        try:
+            project_path = validate_project_path(args.path)
+            return _run_agent_bundle(args, project_path)
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+
+    if args.max_files is not None or args.max_chunks is not None:
+        parser.error("--max-files and --max-chunks are only valid with --agent-bundle")
 
     if args.endpoints:
         if query_mode or args.journey or args.instrument:
@@ -335,7 +375,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     if not query_mode and not args.journey and not args.instrument:
         parser.error(
-            "Specify at least one mode: --journey, --endpoints, --instrument, or --query"
+            "Specify at least one mode: --journey, --endpoints, --instrument, "
+            "--agent-bundle, or --query"
         )
     if args.path is None:
         parser.error("a project path is required for --journey, --instrument, or --query")
@@ -441,6 +482,45 @@ def _run_query(args: argparse.Namespace, project_path: Path) -> int:
                 return EXIT_EMPTY
         elif answer.get("path_count", 0) == 0:
             return EXIT_EMPTY
+    return EXIT_OK
+
+
+def _run_agent_bundle(args: argparse.Namespace, project_path: Path) -> int:
+    """Build the bundle atomically; print manifest.json on success."""
+    from rhumb.bundle import BundleError, build_agent_bundle
+    from rhumb.bundle.core import (
+        DEFAULT_MAX_CHUNKS,
+        DEFAULT_MAX_FILES,
+    )
+
+    try:
+        manifest = build_agent_bundle(
+            project_path,
+            args.agent_bundle,
+            max_files=args.max_files if args.max_files is not None else DEFAULT_MAX_FILES,
+            max_chunks=args.max_chunks if args.max_chunks is not None else DEFAULT_MAX_CHUNKS,
+        )
+    except BundleError as exc:
+        raise ValueError(str(exc)) from exc
+
+    print(
+        json.dumps(
+            manifest,
+            indent=2,
+            sort_keys=True,
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    )
+    if args.verbose:
+        print("Mode: agent-bundle (verbose)", file=sys.stderr)
+        for filename, spec in manifest["outputs"].items():
+            print(f"{filename}: {spec['count']} rows", file=sys.stderr)
+        print(
+            f"embedding: {manifest['embedding']['model']} "
+            f"({manifest['embedding']['dimension']}d)",
+            file=sys.stderr,
+        )
     return EXIT_OK
 
 

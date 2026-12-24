@@ -171,9 +171,35 @@ rhumb ./my-app --instrument
 
 # Python backend endpoints (FastAPI / Flask / Django)
 rhumb ./backend --endpoints
+
+# Agent bundle (rhumb.agent.v1): mappings + chunks + local pinned embeddings
+rhumb ./my-app --agent-bundle ./out/bundle
 ```
 
 Stdout is only the JSON envelope when you use `--journey` (verbose detail goes to stderr).
+
+### Agent bundle (`rhumb.agent.v1`)
+
+```bash
+# Atomic bundle: manifest.json + routes/journeys/mappings/chunks/embeddings JSONL
+rhumb ./my-app --agent-bundle ./out/bundle
+
+# Override deterministic caps for very large repos
+rhumb ./my-app --agent-bundle ./out/bundle --max-files 10000 --max-chunks 30000
+```
+
+`--agent-bundle` writes the six files atomically, validates them before publishing,
+and prints `manifest.json` on success. Embeddings use Rhumb's pinned local model
+(256-d, no provider flags or credentials); chunks are token-bounded to the
+model's context. See [`docs/agent-bundle.md`](docs/agent-bundle.md) for the
+contract, chunker, security exclusions, and consumer notes (including
+query-time model consistency).
+
+Tested on large open-source apps including `cal.com`, `formbricks`, `novu`,
+`documenso`, and `supabase`. Findings fixed during that audit and remaining
+known gaps (React Router v7 file routes, unregistered Vite apps, wrapper-based
+analytics/flags, dynamic route expressions, default caps on huge repos) are
+tracked in [`docs/agent-bundle-findings.md`](docs/agent-bundle-findings.md).
 
 ### Query mode (routes, events, and locate)
 

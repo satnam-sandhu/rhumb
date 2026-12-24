@@ -2,8 +2,28 @@
 
 ## Unreleased
 
+## 0.2.0 — 2026-12-24
+
 ### Added
 
+- Agent bundle mode (`rhumb.agent.v1`): `rhumb <repo> --agent-bundle <dir>`
+  atomically writes `manifest.json`, `routes.jsonl`, `journeys.jsonl`,
+  `mappings.jsonl`, `chunks.jsonl`, and `embeddings.jsonl`, prints the manifest
+  on success, and exits non-zero without touching a previous output on failure.
+  Includes route metadata, journey step provenance, event captures,
+  feature-flag calls (PostHog, LaunchDarkly, Unleash, Statsig, OpenFeature),
+  handler candidates, token-bounded line chunks (`rhumb.token_window.v1`), and
+  required local pinned-model embeddings (256-d, no provider/credential flags).
+  Added `src/rhumb/bundle/`, `flags.py`, `handlers.py`,
+  `docs/agent-bundle.md`, and `docs/agent-bundle-findings.md`;
+  `--agent-bundle`, `--max-files`, `--max-chunks` CLI flags. The
+  `--journey` output is unchanged.
+- OSS audit hardening: symlinks escaping the scan root are skipped;
+  duplicate route IDs collapse deterministically with warnings/gaps; default
+  exports resolve component symbols correctly; oversized lines are emitted as
+  flagged single-line chunks; generated dirs are excluded; unregistered
+  frameworks emit warnings. Tested against `cal.com`, `formbricks`, `novu`,
+  `documenso`, `supabase`, and local apps.
 - Semantic locate and natural-language target resolution (Wave 3):
   `rhumb <path> --query "where is auth handled?"` returns ranked `route`,
   `event`, `file`, `gap`, and `framework` results, and
