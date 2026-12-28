@@ -1,8 +1,41 @@
+![Rhumb logo](assets/icon-readme.png)
+
 # Rhumb
 
 > Constant-bearing journeys through your app.
 
 Static **user journey** graphs from frontend source and **HTTP endpoint** graphs from Python backends — routes, navigation edges, concrete paths, and framework-composed API paths. No runtime. No LLM in the extract path.
+
+[![PyPI version](https://img.shields.io/pypi/v/rhumb.svg)](https://pypi.org/project/rhumb/)
+[![Python versions](https://img.shields.io/pypi/pyversions/rhumb.svg)](https://pypi.org/project/rhumb/)
+[![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+---
+
+## Contents
+
+- [Overview](#overview)
+  - [Live sample](#live-sample)
+  - [Token economics (measured)](#token-economics-measured)
+- [Framework support](#framework-support)
+- [Prerequisites](#prerequisites)
+- [Install](#install)
+  - [Develop from clone](#develop-from-clone)
+- [CLI](#cli)
+  - [Agent bundle (`rhumb.agent.v1`)](#agent-bundle-rhumbagentv1)
+  - [Query mode (routes, events, and locate)](#query-mode-routes-events-and-locate)
+  - [Backend endpoints (Python)](#backend-endpoints-python)
+- [Library (programmatic)](#library-programmatic)
+- [Output format](#output-format)
+  - [CLI sample session](#cli-sample-session)
+- [What it cannot do (gaps & limits)](#what-it-cannot-do-gaps--limits)
+- [Core types](#core-types)
+- [How it works](#how-it-works)
+- [License](#license)
+
+---
+
+## Overview
 
 ### Live sample
 
@@ -52,23 +85,30 @@ Method, caveats (including where these tasks flatter Rhumb), the harness, and th
 rules for quoting these numbers: [`docs/token-economics.md`](docs/token-economics.md).
 Reproduce with [`bench/token_economics/`](bench/token_economics/).
 
+---
+
 ## Framework support
 
-| Framework | Status | Notes |
-|-----------|--------|-------|
-| React Router | **Supported** | Config / JSX routes + Link / navigate / redirect |
-| TanStack Router | **Supported** | FS + `routeTree.gen.ts` + virtual routes + nav |
-| Expo Router | **Supported** | Filesystem `app/` + Link / `router.*` |
-| Vue Router | **Supported** | Router TS/JS config + `.vue` RouterLink / router.push |
-| SvelteKit | **Supported** | `src/routes` + `+page` / `+layout` + Svelte markup/goto/redirect |
-| Next.js | **Supported** | `app/` / `pages/` filesystem + Link / router / redirects |
-| Remix | **Supported** | `app/routes` file conventions + Link / navigate / redirects |
-| Angular | **Supported** | TS `Routes` arrays + templates / router.navigate |
-| Vite + React (no router) | Detected, skipped | No router graph; projects using React Router are detected as React Router instead |
+| Framework | Status | Dynamic route resolution | Notes |
+|-----------|--------|---------------------------|-------|
+| React Router | **Supported** | Coming soon | Config / JSX routes + Link / navigate / redirect |
+| TanStack Router | **Supported** | ✅ | FS + `routeTree.gen.ts` + virtual routes + nav |
+| Expo Router | **Supported** | Coming soon | Filesystem `app/` + Link / `router.*` |
+| Vue Router | **Supported** | Coming soon | Router TS/JS config + `.vue` RouterLink / router.push |
+| SvelteKit | **Supported** | Coming soon | `src/routes` + `+page` / `+layout` + Svelte markup/goto/redirect |
+| Next.js | **Supported** | Coming soon | `app/` / `pages/` filesystem + Link / router / redirects |
+| Remix | **Supported** | Coming soon | `app/routes` file conventions + Link / navigate / redirects |
+| Angular | **Supported** | Coming soon | TS `Routes` arrays + templates / router.navigate |
+| Vite + React (no router) | Detected, skipped | — | No router graph; projects using React Router are detected as React Router instead |
 
 Every **Supported** row has a registered journey extractor and is detected from
 `package.json` (with monorepo package roots). Vite + React without a router is
 recognized but intentionally skipped until there is a route graph to extract.
+
+**Dynamic route resolution** statically follows route constants, finite route
+tables, path helpers, templates, and redirect guards into the known route tree.
+Ambiguous or runtime-only targets remain explicit gaps. It is available for
+TanStack Router today, with other extractors coming soon.
 
 Backend endpoints are a separate mode (`--endpoints`), not a journey plugin:
 
@@ -99,6 +139,8 @@ parses Python only, so the **Exploratory** rows need a new language frontend and
 not scheduled. The Python rows reuse the same `ast` router engine, so they are
 additive rather than a rethink.
 
+---
+
 ## Prerequisites
 
 | Tool | Version | Why |
@@ -114,6 +156,8 @@ Install uv (if needed):
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
+
+---
 
 ## Install
 
@@ -594,11 +638,11 @@ Rhumb prefers a **flagged gap** over a silent wrong edge. Incomplete `ends` + no
 | Limit | Why |
 |-------|-----|
 | Runtime-only routes | Paths built only after fetch / feature flags / CMS |
-| Fully dynamic targets | `navigate(variable)`, `to={href}` with no static string |
+| Fully dynamic targets | Values that cannot be derived statically (server/API state, arbitrary callbacks); statically evidenced alternatives are kept, ambiguous candidates stay gaps |
 | Cross-package deep links | Nav in one package to a route owned by another (unless both scanned) |
 | Vite + React without a router | Detected, but no router graph exists to extract; non-JS frontends are not detected |
-| Auth / permission branches | Who *may* open a screen is not modeled — only static graph edges |
-| Full TypeScript project typecheck | Miss-path binder is opt-in; default is tree-sitter syntax only |
+| Auth / permission branches | Guard conditions are not evaluated. Statically resolvable redirects become possible edges; who *may* open a screen is not decided |
+| Full TypeScript project typecheck | Default is tree-sitter syntax plus tsconfig/jsconfig path aliases; no full typechecker |
 | Pixel / UX “screens” | We map **URL routes**, not visual screen names or analytics events |
 
 **Backend endpoint limits (`--endpoints`):**
@@ -640,6 +684,8 @@ from rhumb import JourneyGraph, RouteNode, NavEdge, Confidence
 from rhumb import EndpointGraph, EndpointNode, EndpointGap
 ```
 
+---
+
 ## How it works
 
 Frontend journeys:
@@ -658,6 +704,8 @@ Python endpoints (`--endpoints`):
 
 See `docs/journey-architecture.md` for the frontend plugin model and
 `docs/endpoints-python.md` for backend extraction rules.
+
+---
 
 ## License
 
