@@ -19,9 +19,6 @@ from typing import Any
 from rhumb.framework import FrameworkDetection, iter_files
 from rhumb.journeys.parse_js import (
     JsParseResult,
-    extract_imports,
-    find_exported_initializer,
-    follow_export,
     node_text,
     parse_js_ts,
     string_literal_value,
@@ -30,6 +27,7 @@ from rhumb.journeys.route_files import (
     build_file_route_index,
     from_path_for_file,
 )
+from rhumb.journeys.tanstack_resolve import TargetEvaluator, TargetResolution
 from rhumb.journeys.types import (
     Confidence,
     JourneyGap,
@@ -1397,57 +1395,27 @@ def extract_routes(
 # --- navigation ----------------------------------------------------------------
 
 
-def soften_template_to(raw: str, known_routes: set[str]) -> str | None:
-    """Map ``/posts/${id}`` → ``/posts/$postId`` when unique soft match."""
+def soften_template_matches(raw: str, known_routes: set[str]) -> list[str]:
+    """All route patterns matching a template with dynamic segments."""
     path = normalize_url_path(raw.split("?", 1)[0])
     if "${" not in path:
-        return path
+        return [path] if path in known_routes else []
 
     regex_body: list[str] = []
     last = 0
     for match in _TEMPLATE_INTERP_RE.finditer(path):
         regex_body.append(re.escape(path[last : match.start()]))
-        regex_body.append(r"\$[^/]+")
+        regex_body.append(r"[^/]+")
         last = match.end()
     regex_body.append(re.escape(path[last:]))
     pattern = re.compile("^" + "".join(regex_body) + "$")
-    matches = sorted(r for r in known_routes if pattern.match(r))
-    if not matches:
-        return None
-    return matches[0]
+    return sorted(r for r in known_routes if pattern.match(r))
 
 
-def _resolve_module_path(project_dir: Path, source_file: Path, module: str) -> str | None:
-    if not module.startswith("."):
-        return None
-    base = (project_dir / source_file.parent / module).resolve()
-    candidates = [base] if base.suffix else [base.with_suffix(ext) for ext in SOURCE_EXTENSIONS]
-    if not base.suffix:
-        candidates.extend(base / f"index{ext}" for ext in SOURCE_EXTENSIONS)
-    for candidate in candidates:
-        if candidate.is_file():
-            try:
-                return str(candidate.relative_to(project_dir)).replace("\\", "/")
-            except ValueError:
-                return str(candidate)
-    return None
-
-
-def _string_from_init(source_bytes: bytes, init: Any) -> str | None:
-    if init is None:
-        return None
-    if init.type in {"string", "template_string"}:
-        return string_literal_value(source_bytes, init)
-    return None
-
-
-def _property_from_object(source_bytes: bytes, obj: Any, prop: str) -> str | None:
-    node = _property_node_from_object(source_bytes, obj, prop)
-    if node is None:
-        return None
-    if node.type in {"string", "template_string"}:
-        return string_literal_value(source_bytes, node)
-    return None
+def soften_template_to(raw: str, known_routes: set[str]) -> str | None:
+    """Map ``/posts/${id}`` → ``/posts/$postId`` only when unique."""
+    matches = soften_template_matches(raw, known_routes)
+    return matches[0] if len(matches) == 1 else None
 
 
 def _property_node_from_object(source_bytes: bytes, obj: Any, prop: str) -> Any | None:
@@ -1509,6 +1477,20 @@ def _nav_config_target(source_bytes: bytes, obj: Any) -> tuple[str, int] | None:
     return None
 
 
+def resolve_path_resolution(
+    source_bytes: bytes,
+    expr: Any,
+    parsed: JsParseResult,
+    project_dir: Path | None,
+    source_file: str,
+) -> TargetResolution:
+    """Resolve a TanStack target expression to finite paths plus residuals."""
+    del source_bytes
+    root = project_dir if project_dir is not None else parsed.path.resolve().parent
+    evaluator = TargetEvaluator(root)
+    return evaluator.resolve(expr, parsed, source_file)
+
+
 def resolve_path_expression(
     source_bytes: bytes,
     expr: Any,
@@ -1516,82 +1498,11 @@ def resolve_path_expression(
     project_dir: Path | None,
     source_file: str,
 ) -> str | None:
-    """Resolve string / template / ``{ to }`` / const / ``Obj.key`` (miss-path)."""
-    if expr.type == "string":
-        return string_literal_value(source_bytes, expr)
-
-    if expr.type == "template_string":
-        raw = node_text(source_bytes, expr)
-        if len(raw) >= 2 and raw[0] == "`" and raw[-1] == "`":
-            inner = raw[1:-1]
-        else:
-            inner = raw
-        return inner
-
-    if expr.type == "object":
-        to_node = _property_node_from_object(source_bytes, expr, "to")
-        if to_node is None:
-            return None
-        if to_node.type in {"string", "template_string"}:
-            return string_literal_value(source_bytes, to_node)
-        return resolve_path_expression(
-            source_bytes, to_node, parsed, project_dir, source_file
-        )
-
-    if expr.type == "identifier":
-        name = node_text(source_bytes, expr)
-        local = find_exported_initializer(parsed, name)
-        got = _string_from_init(source_bytes, local)
-        if got is not None:
-            return got
-        if project_dir is not None:
-            imports = extract_imports(parsed)
-            miss = follow_export(
-                project_dir,
-                Path(source_file),
-                name,
-                imports,
-                resolve_file=_resolve_module_path,
-            )
-            if miss.ok and miss.binding_node is not None and miss.parsed is not None:
-                return _string_from_init(miss.parsed.source_bytes, miss.binding_node)
-        return None
-
-    if expr.type == "member_expression":
-        parts = [
-            c for c in expr.children if c.type in {"identifier", "property_identifier"}
-        ]
-        if len(parts) < 2:
-            return None
-        obj_name = node_text(source_bytes, parts[0])
-        prop_name = node_text(source_bytes, parts[-1])
-        local = find_exported_initializer(parsed, obj_name)
-        if local is not None and local.type == "object":
-            got = _property_from_object(source_bytes, local, prop_name)
-            if got is not None:
-                return got
-        if project_dir is not None:
-            imports = extract_imports(parsed)
-            miss = follow_export(
-                project_dir,
-                Path(source_file),
-                obj_name,
-                imports,
-                resolve_file=_resolve_module_path,
-            )
-            if (
-                miss.ok
-                and miss.binding_node is not None
-                and miss.parsed is not None
-                and miss.binding_node.type == "object"
-            ):
-                return _property_from_object(
-                    miss.parsed.source_bytes, miss.binding_node, prop_name
-                )
-        return None
-
-    return None
-
+    """Backwards-compatible single-target helper (first evidenced path)."""
+    resolution = resolve_path_resolution(
+        source_bytes, expr, parsed, project_dir, source_file
+    )
+    return resolution.paths[0] if resolution.paths else None
 
 def iter_nav_candidate_files(project_dir: Path) -> list[Path]:
     files: list[Path] = []
@@ -1619,6 +1530,13 @@ def extract_navigation(
     """Scan ``Link`` / ``Navigate`` / ``navigate`` / ``redirect`` targets."""
     project_dir = project_dir.resolve()
     file_routes = build_file_route_index(routes)
+    own_file_routes: dict[str, list[str]] = {}
+    layout_file_routes: dict[str, list[str]] = {}
+    for route in routes:
+        if route.component:
+            own_file_routes.setdefault(route.component, []).append(route.url_path)
+        if route.layout:
+            layout_file_routes.setdefault(route.layout, []).append(route.url_path)
     known_routes = {r.url_path for r in routes}
     edges: list[NavEdge] = []
     gaps: list[JourneyGap] = []
@@ -1638,11 +1556,21 @@ def extract_navigation(
             continue
 
         from_path = from_path_for_file(source_file, file_routes)
+        own_paths = list(dict.fromkeys(own_file_routes.get(source_file, [])))
+        layout_paths = list(dict.fromkeys(layout_file_routes.get(source_file, [])))
+        redirect_sources = tuple(
+            dict.fromkeys(
+                ([from_path] if from_path is not None else [])
+                + own_paths
+                + layout_paths
+            )
+        )
         file_edges, file_gaps = extract_nav_from_parse(
             parsed,
             source_file,
             from_path,
             project_dir=project_dir,
+            redirect_source_paths=redirect_sources,
         )
         gaps.extend(file_gaps)
         for edge in file_edges:
@@ -1650,18 +1578,23 @@ def extract_navigation(
             confidence = edge.confidence
 
             if "${" in to_path:
-                softened = soften_template_to(to_path, known_routes)
-                if softened is None:
+                matches = soften_template_matches(to_path, known_routes)
+                if len(matches) != 1:
+                    reason = (
+                        f"ambiguous [candidates={len(matches)}]"
+                        if len(matches) > 1
+                        else "runtime"
+                    )
                     gaps.append(
                         JourneyGap(
-                            message=f"dynamic to target unresolved: {to_path}",
+                            message=f"dynamic target unresolved: {reason}",
                             source_file=edge.source_file,
                             source_line=edge.source_line,
                             confidence=Confidence.LOW,
                         )
                     )
                     continue
-                to_path = softened
+                to_path = matches[0]
                 confidence = Confidence.MEDIUM
 
             to_path = normalize_url_path(to_path)
@@ -1678,7 +1611,14 @@ def extract_navigation(
                 kind=edge.kind,
                 confidence=confidence,
             )
-            key = (edge.from_path, edge.to_path, edge.kind, edge.source_file)
+            key = (
+                edge.from_path,
+                edge.to_path,
+                edge.kind,
+                edge.source_file,
+                edge.source_line,
+                edge.confidence.value,
+            )
             if key in seen:
                 continue
             seen.add(key)
@@ -1697,6 +1637,24 @@ def extract_navigation(
                     )
                 )
 
+    edges.sort(
+        key=lambda edge: (
+            edge.from_path is None,
+            edge.from_path or "",
+            edge.to_path,
+            edge.source_file,
+            edge.source_line,
+            edge.kind,
+            edge.confidence.value,
+        )
+    )
+    gaps.sort(
+        key=lambda gap: (
+            gap.source_file or "",
+            gap.source_line or 0,
+            gap.message,
+        )
+    )
     return edges, gaps
 
 
@@ -1761,6 +1719,7 @@ def extract_nav_from_parse(
     from_path: str | None,
     *,
     project_dir: Path | None = None,
+    redirect_source_paths: tuple[str, ...] | None = None,
 ) -> tuple[list[NavEdge], list[JourneyGap]]:
     """Extract TanStack nav edges from one parsed file."""
     if not parsed.ok or parsed.root is None:
@@ -1769,41 +1728,107 @@ def extract_nav_from_parse(
     source_bytes = parsed.source_bytes
     edges: list[NavEdge] = []
     gaps: list[JourneyGap] = []
+    evaluator = TargetEvaluator(
+        project_dir if project_dir is not None else parsed.path.resolve().parent
+    )
 
-    def emit_path(raw: str | None, kind: str, line: int, unresolved_msg: str) -> None:
-        if raw is None:
-            gaps.append(
-                JourneyGap(
-                    message=unresolved_msg,
-                    source_file=source_file,
-                    source_line=line,
-                    confidence=Confidence.LOW,
-                )
+    def reason_suffix(reasons: tuple[str, ...]) -> str:
+        return ",".join(reasons) if reasons else "runtime"
+
+    def add_unresolved(prefix: str, line: int, reasons: tuple[str, ...]) -> None:
+        gaps.append(
+            JourneyGap(
+                message=f"{prefix}: {reason_suffix(reasons)}",
+                source_file=source_file,
+                source_line=line,
+                confidence=Confidence.LOW,
             )
-            return
+        )
+
+    def emit_one(
+        raw: str,
+        kind: str,
+        line: int,
+        confidence: Confidence,
+        *,
+        source_path: str | None,
+    ) -> None:
         # TanStack relative navigation: `to="."` is a self-navigation (often a
         # search-param update), not a missing route. Without a known source route
         # we cannot resolve it, so it is not an edge and not a gap.
         if raw in {".", ".."} or raw.startswith(("./", "../")):
-            if from_path is None:
+            if source_path is None:
                 return
-            resolved = _resolve_relative_target(raw, from_path)
-            if resolved == normalize_url_path(from_path):
+            resolved = _resolve_relative_target(raw, source_path)
+            if resolved == normalize_url_path(source_path):
                 return
             raw = resolved
         normalized = normalize_nav_literal(raw)
         if normalized is None:
             return
-        raw = normalized
         edges.append(
             NavEdge(
-                from_path=from_path,
-                to_path=raw,
+                from_path=source_path,
+                to_path=normalized,
                 source_file=source_file,
                 source_line=line,
                 kind=kind,
-                confidence=Confidence.HIGH,
+                confidence=confidence,
             )
+        )
+
+    def emit_resolution(
+        resolution: TargetResolution,
+        kind: str,
+        line: int,
+        prefix: str,
+        *,
+        gap_on_fail: bool = True,
+    ) -> None:
+        if kind == "redirect":
+            if redirect_source_paths is not None:
+                source_paths = redirect_source_paths
+            elif from_path is not None:
+                source_paths = (from_path,)
+            else:
+                source_paths = ()
+            if not source_paths:
+                # An unattributed helper: do not turn this into shared-chrome
+                # navigation. A route-layout guard is expanded to its concrete
+                # descendant routes by extract_navigation.
+                add_unresolved(
+                    "redirect source scope unresolved", line, ("source-scope",)
+                )
+                return
+        else:
+            source_paths = (from_path,)
+        if not resolution.paths:
+            if gap_on_fail:
+                add_unresolved(prefix, line, resolution.reasons)
+            return
+        base_confidence = (
+            Confidence.HIGH
+            if len(resolution.paths) == 1 and "${" not in resolution.paths[0]
+            else Confidence.MEDIUM
+        )
+        for source_path in source_paths:
+            for raw in resolution.paths:
+                confidence = (
+                    Confidence.MEDIUM if "${" in raw else base_confidence
+                )
+                emit_one(raw, kind, line, confidence, source_path=source_path)
+        if resolution.reasons and gap_on_fail:
+            add_unresolved(prefix, line, resolution.reasons)
+
+    def emit_path(raw: str | None, kind: str, line: int, unresolved_msg: str) -> None:
+        if raw is None:
+            add_unresolved(unresolved_msg, line, ())
+            return
+        emit_resolution(
+            TargetResolution(paths=(raw,)),
+            kind,
+            line,
+            unresolved_msg,
         )
 
     def walk(node: Any, in_array: bool = False) -> None:
@@ -1818,20 +1843,15 @@ def extract_nav_from_parse(
                 else:
                     expr = _jsx_attr_expression(source_bytes, node, "to")
                     if expr is not None:
-                        resolved = resolve_path_expression(
-                            source_bytes, expr, parsed, project_dir, source_file
-                        )
-                        emit_path(
-                            resolved, kind, line, f"dynamic {name} to unresolved"
+                        emit_resolution(
+                            evaluator.resolve(expr, parsed, source_file),
+                            kind,
+                            line,
+                            f"dynamic {name} to unresolved",
                         )
                     elif _jsx_has_attr(source_bytes, node, "to"):
-                        gaps.append(
-                            JourneyGap(
-                                message=f"dynamic {name} to unresolved",
-                                source_file=source_file,
-                                source_line=line,
-                                confidence=Confidence.LOW,
-                            )
+                        add_unresolved(
+                            f"dynamic {name} to unresolved", line, ()
                         )
             elif name == "a":
                 # Anchor navigation: literal href only. A bare fragment is not a
@@ -1844,16 +1864,13 @@ def extract_nav_from_parse(
                 else:
                     expr = _jsx_attr_expression(source_bytes, node, "href")
                     if expr is not None:
-                        resolved = resolve_path_expression(
-                            source_bytes, expr, parsed, project_dir, source_file
+                        emit_resolution(
+                            evaluator.resolve(expr, parsed, source_file),
+                            "anchor",
+                            line,
+                            "dynamic anchor href unresolved",
+                            gap_on_fail=False,
                         )
-                        if resolved is not None:
-                            emit_path(
-                                resolved,
-                                "anchor",
-                                line,
-                                "dynamic anchor href unresolved",
-                            )
 
         if node.type == "object" and in_array:
             # Nav config record: {label|title|name, to|href}. Array ancestry is
@@ -1869,23 +1886,10 @@ def extract_nav_from_parse(
                 line = node.start_point[0] + 1
                 target = _nav_call_to_arg(source_bytes, node)
                 if target is None:
-                    gaps.append(
-                        JourneyGap(
-                            message=f"dynamic {call_kind} target unresolved",
-                            source_file=source_file,
-                            source_line=line,
-                            confidence=Confidence.LOW,
-                        )
-                    )
+                    add_unresolved(f"dynamic {call_kind} target unresolved", line, ())
                 else:
-                    raw = resolve_path_expression(
-                        source_bytes, target, parsed, project_dir, source_file
-                    )
-                    # object arg already resolved via ``to`` inside resolve
-                    if raw is None and target.type == "object":
-                        raw = _property_from_object(source_bytes, target, "to")
-                    emit_path(
-                        raw,
+                    emit_resolution(
+                        evaluator.resolve(target, parsed, source_file),
                         call_kind,
                         line,
                         f"dynamic {call_kind} target unresolved",
@@ -1908,7 +1912,6 @@ def extract_nav_from_parse(
 
     walk(parsed.root)
     return edges, gaps
-
 
 def _jsx_name(source_bytes: bytes, node: Any) -> str | None:
     for child in node.children:

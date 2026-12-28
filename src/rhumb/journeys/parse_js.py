@@ -12,6 +12,8 @@ Vue SFC / Svelte parsers are NOT here — those live in framework plugins
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -262,6 +264,114 @@ def resolve_relative_module(
     return None
 
 
+def _strip_jsonc(text: str) -> str:
+    out: list[str] = []
+    i = 0
+    in_string = False
+    escape = False
+    while i < len(text):
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < len(text) and text[i + 1] == "/":
+            while i < len(text) and text[i] not in "\r\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < len(text) and text[i + 1] == "*":
+            i += 2
+            while i + 1 < len(text) and not (text[i] == "*" and text[i + 1] == "/"):
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return re.sub(r",\s*([}\]])", r"\1", "".join(out))
+
+
+def load_path_aliases(project_dir: Path) -> tuple[Path, list[tuple[str, list[str]]]]:
+    """Load tsconfig/jsconfig ``compilerOptions.paths`` aliases."""
+    project_dir = Path(project_dir).resolve()
+    for name in ("tsconfig.json", "jsconfig.json"):
+        candidate = project_dir / name
+        if not candidate.is_file():
+            continue
+        try:
+            data = json.loads(_strip_jsonc(candidate.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError):
+            continue
+        options = data.get("compilerOptions") if isinstance(data, dict) else None
+        if not isinstance(options, dict):
+            return project_dir, []
+        base_url = options.get("baseUrl")
+        base = (project_dir / base_url).resolve() if isinstance(base_url, str) else project_dir
+        aliases: list[tuple[str, list[str]]] = []
+        raw_paths = options.get("paths")
+        if isinstance(raw_paths, dict):
+            for pattern, targets in raw_paths.items():
+                if not isinstance(pattern, str) or not isinstance(targets, list):
+                    continue
+                cleaned = [target for target in targets if isinstance(target, str)]
+                if cleaned:
+                    aliases.append((pattern, cleaned))
+        return base, aliases
+    return project_dir, []
+
+
+def _module_candidates(base: Path) -> list[Path]:
+    if base.suffix:
+        return [base] if base.is_file() else []
+    candidates = [base.with_suffix(ext) for ext in SOURCE_EXTENSIONS]
+    candidates.extend(base / f"index{ext}" for ext in SOURCE_EXTENSIONS)
+    return [candidate for candidate in candidates if candidate.is_file()]
+
+
+def resolve_module_specifier(
+    project_dir: Path, importer_file: Path, module: str
+) -> str | None:
+    """Resolve a relative or tsconfig/jsconfig-aliased module to a real file.
+
+    Returns a project-relative POSIX path, or ``None`` when no existing file
+    matches. Never guesses a file that is not on disk.
+    """
+    project_dir = Path(project_dir).resolve()
+    if module.startswith("."):
+        return resolve_relative_module(project_dir, importer_file, module)
+
+    base, aliases = load_path_aliases(project_dir)
+    for pattern, targets in aliases:
+        star = pattern.find("*")
+        if star < 0:
+            if module != pattern:
+                continue
+            matched = ""
+        else:
+            prefix, suffix = pattern[:star], pattern[star + 1 :]
+            if not module.startswith(prefix) or not module.endswith(suffix):
+                continue
+            matched = module[len(prefix) : len(module) - len(suffix) if suffix else None]
+        for target in targets:
+            target_path = target.replace("*", matched) if "*" in target else target
+            for candidate in _module_candidates((base / target_path).resolve()):
+                try:
+                    return candidate.resolve().relative_to(project_dir).as_posix()
+                except ValueError:
+                    return candidate.as_posix()
+    return None
+
+
 @dataclass(frozen=True)
 class ExportSpecifier:
     """``export { X as Y } from "./mod"`` / ``export * from "./mod"``."""
@@ -482,6 +592,37 @@ def find_exported_initializer(
             found = _find_local_initializer(parsed, name)
     else:
         walk(parsed.root)
+    return found
+
+
+def find_exported_declaration(parsed: JsParseResult, name: str) -> Any | None:
+    """Exported initializer or function declaration for ``name``.
+
+    Function declarations are needed by static target resolvers (a helper may
+    be written as ``export function helper() {}`` rather than a const arrow).
+    """
+    init = find_exported_initializer(parsed, name)
+    if init is not None:
+        return init
+    if not parsed.ok or parsed.root is None:
+        return None
+    source_bytes = parsed.source_bytes
+    found: Any | None = None
+
+    def walk(node: Any, exported: bool = False) -> None:
+        nonlocal found
+        if found is not None:
+            return
+        here = exported or node.type == "export_statement"
+        if node.type == "function_declaration" and here:
+            name_node = node.child_by_field_name("name")
+            if name_node is not None and node_text(source_bytes, name_node) == name:
+                found = node
+                return
+        for child in node.children:
+            walk(child, here if node.type == "export_statement" else exported)
+
+    walk(parsed.root)
     return found
 
 

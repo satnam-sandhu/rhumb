@@ -475,3 +475,277 @@ def test_tsr_custom_routes_directory(tmp_path: Path) -> None:
     found, _, meta = extract_routes(tmp_path)
     assert meta["routes_dir"] == "app/routes"
     assert {r.url_path for r in found} >= {"/", "/hello"}
+
+
+def test_dynamic_route_table_helpers_and_beforeload(tmp_path: Path) -> None:
+    routes = tmp_path / "src" / "routes"
+    for filename, route_id in [
+        ("project.$projectId.welcome.tsx", "/project/$projectId/welcome"),
+        ("project.$projectId.configure.tool.tsx", "/project/$projectId/configure/tool"),
+        ("project.$projectId.configure.boards.tsx", "/project/$projectId/configure/boards"),
+    ]:
+        _route_file(routes / filename, route_id)
+
+    steps = tmp_path / "src" / "features" / "configureSteps.ts"
+    steps.parent.mkdir(parents=True)
+    steps.write_text(
+        '''\
+export const CONFIGURE_STEP_ROUTES = {
+  tool: "/project/$projectId/configure/tool",
+  boards: "/project/$projectId/configure/boards",
+} as const;
+
+const CONFIGURE_STEP_SEGMENTS = {
+  tool: "tool",
+  boards: "boards",
+} as const;
+
+export function configureStepPath(projectId: string, step: string) {
+  return `/project/${projectId}/configure/${CONFIGURE_STEP_SEGMENTS[step]}`;
+}
+
+export function resolveConfigureStep(step: string) {
+  if (step === "boards") return CONFIGURE_STEP_ROUTES.boards;
+  return CONFIGURE_STEP_ROUTES.tool;
+}
+''',
+        encoding="utf-8",
+    )
+
+    _route_file(
+        routes / "project.$projectId.tsx",
+        "/project/$projectId",
+        'import { redirect } from "@tanstack/react-router";\n'
+        'import { configureStepPath } from "#/features/configureSteps";\n'
+        "export const Route = createFileRoute('/project/$projectId')({\n"
+        "  beforeLoad: ({ params, context }) => {\n"
+        "    if (context.needsSetup) {\n"
+        "      throw redirect({ to: configureStepPath(params.projectId, context.configureStep) });\n"
+        "    }\n"
+        "  },\n"
+        "});\n",
+    )
+
+    nav = tmp_path / "src" / "features" / "nav.tsx"
+    nav.write_text(
+        '''\
+import { Link, navigate } from "@tanstack/react-router";
+import {
+  CONFIGURE_STEP_ROUTES,
+  configureStepPath,
+  resolveConfigureStep,
+} from "#/features/configureSteps";
+
+export function go(step: string, projectId: string) {
+  navigate({ to: CONFIGURE_STEP_ROUTES[step], params: { projectId } });
+  navigate({ to: resolveConfigureStep(step) });
+  return <Link to={configureStepPath(projectId, step)}>Configure</Link>;
+}
+''',
+        encoding="utf-8",
+    )
+    (tmp_path / "tsconfig.json").write_text(
+        '{"compilerOptions":{"baseUrl":".","paths":{"#/*":["./src/*"]}}}\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "package.json").write_text(
+        '{"name":"tsr-dynamic","dependencies":{"@tanstack/react-router":"1.0.0"}}\n',
+        encoding="utf-8",
+    )
+
+    routes_out, _, _ = extract_routes(tmp_path)
+    graph = TanStackRouterExtractor().extract(
+        tmp_path,
+        FrameworkDetection(
+            framework="tanstack-router",
+            routing_style="file-based",
+            confidence="high",
+            signals=[],
+            root=".",
+        ),
+    )
+    assert {r.url_path for r in routes_out} >= {
+        "/project/$projectId/welcome",
+        "/project/$projectId/configure/tool",
+        "/project/$projectId/configure/boards",
+    }
+    targets = {(e.from_path, e.to_path, e.kind) for e in graph.edges}
+    assert (
+        None,
+        "/project/$projectId/configure/tool",
+        "navigate",
+    ) in targets
+    assert (
+        None,
+        "/project/$projectId/configure/boards",
+        "navigate",
+    ) in targets
+    assert (
+        None,
+        "/project/$projectId/configure/tool",
+        "link",
+    ) in targets
+    assert (
+        "/project/$projectId",
+        "/project/$projectId/configure/tool",
+        "redirect",
+    ) in targets
+    assert (
+        "/project/$projectId",
+        "/project/$projectId/configure/boards",
+        "redirect",
+    ) in targets
+
+
+def test_dynamic_unresolved_target_stays_a_gap(tmp_path: Path) -> None:
+    routes = tmp_path / "src" / "routes"
+    _route_file(routes / "index.tsx", "/")
+    src = tmp_path / "src" / "nav.tsx"
+    src.write_text(
+        '''\
+import { navigate } from "@tanstack/react-router";
+import { nextDestination } from "./remote";
+
+export function go() {
+  navigate({ to: nextDestination() });
+}
+''',
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "remote.ts").write_text(
+        "export function nextDestination() { return fetchPath(); }\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "package.json").write_text(
+        '{"name":"tsr-unresolved","dependencies":{"@tanstack/react-router":"1.0.0"}}\n',
+        encoding="utf-8",
+    )
+
+    graph = TanStackRouterExtractor().extract(
+        tmp_path,
+        FrameworkDetection(
+            framework="tanstack-router",
+            routing_style="file-based",
+            confidence="high",
+            signals=[],
+            root=".",
+        ),
+    )
+    assert not any(e.kind == "navigate" for e in graph.edges)
+    assert any(
+        "dynamic navigate target unresolved" in g.message
+        and g.source_file == "src/nav.tsx"
+        for g in graph.gaps
+    )
+
+
+def test_ambiguous_dynamic_template_emits_no_edge(tmp_path: Path) -> None:
+    routes = tmp_path / "src" / "routes"
+    _route_file(routes / "project.$projectId.configure.tool.tsx", "/project/$projectId/configure/tool")
+    _route_file(routes / "project.$projectId.configure.boards.tsx", "/project/$projectId/configure/boards")
+    helper = tmp_path / "src" / "configurePath.ts"
+    helper.parent.mkdir(parents=True, exist_ok=True)
+    helper.write_text(
+        "export function configureStepPath(projectId: string, step: string) {\n"
+        "  return `/project/${projectId}/configure/${step}`;\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    nav = tmp_path / "src" / "nav.tsx"
+    nav.write_text(
+        'import { navigate } from "@tanstack/react-router";\n'
+        'import { configureStepPath } from "./configurePath";\n'
+        "export function go(projectId: string, step: string) {\n"
+        "  navigate({ to: configureStepPath(projectId, step) });\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "package.json").write_text(
+        '{"name":"tsr-ambiguous","dependencies":{"@tanstack/react-router":"1.0.0"}}\n',
+        encoding="utf-8",
+    )
+
+    graph = TanStackRouterExtractor().extract(
+        tmp_path,
+        FrameworkDetection(
+            framework="tanstack-router",
+            routing_style="file-based",
+            confidence="high",
+            signals=[],
+            root=".",
+        ),
+    )
+    assert not any(e.kind == "navigate" for e in graph.edges)
+    assert any(
+        "ambiguous [candidates=2]" in gap.message
+        and gap.source_file == "src/nav.tsx"
+        for gap in graph.gaps
+    )
+
+
+def test_unattributed_redirect_is_scope_gap_not_edge(tmp_path: Path) -> None:
+    routes = tmp_path / "src" / "routes"
+    _route_file(routes / "index.tsx", "/")
+    _route_file(routes / "about.tsx", "/about")
+    guard = tmp_path / "src" / "guards.ts"
+    guard.parent.mkdir(parents=True, exist_ok=True)
+    guard.write_text(
+        'import { redirect } from "@tanstack/react-router";\n'
+        "export function requireAuth() {\n"
+        '  throw redirect({ to: "/about" });\n'
+        "}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "package.json").write_text(
+        '{"name":"tsr-scope","dependencies":{"@tanstack/react-router":"1.0.0"}}\n',
+        encoding="utf-8",
+    )
+
+    graph = TanStackRouterExtractor().extract(
+        tmp_path,
+        FrameworkDetection(
+            framework="tanstack-router",
+            routing_style="file-based",
+            confidence="high",
+            signals=[],
+            root=".",
+        ),
+    )
+    assert not any(e.kind == "redirect" for e in graph.edges)
+    assert any(
+        gap.source_file == "src/guards.ts"
+        and "source-scope" in gap.message
+        for gap in graph.gaps
+    )
+
+
+def test_runtime_or_literal_fallback_keeps_edge_and_gap(tmp_path: Path) -> None:
+    routes = tmp_path / "src" / "routes"
+    _route_file(routes / "index.tsx", "/")
+    _route_file(routes / "dashboard.tsx", "/dashboard")
+    src = tmp_path / "src" / "login.tsx"
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_text(
+        '''\
+import { redirect } from "@tanstack/react-router";
+const fallback = "/dashboard" as const;
+export function guard(search: { redirect?: string }) {
+  throw redirect({ to: search.redirect || fallback });
+}
+''',
+        encoding="utf-8",
+    )
+    (tmp_path / "package.json").write_text(
+        '{"name":"tsr-fallback","dependencies":{"@tanstack/react-router":"1.0.0"}}\n',
+        encoding="utf-8",
+    )
+
+    parsed = parse_js_ts(src)
+    edges, gaps = extract_nav_from_parse(
+        parsed, "src/login.tsx", "/login"
+    )
+    assert any(e.to_path == "/dashboard" and e.kind == "redirect" for e in edges)
+    assert any(
+        "dynamic redirect target unresolved: runtime" in gap.message
+        for gap in gaps
+    )

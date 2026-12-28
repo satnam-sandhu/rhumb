@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.2.1 — 2026-12-28
+
+### Added
+
+- TanStack Router dynamic target resolution: route constants and tables,
+  computed lookups, finite helper returns, template paths, and tsconfig/jsconfig
+  path aliases. Route-owned and layout-guard redirects are expanded to their
+  affected routes; ambiguous or runtime targets remain explicit gaps.
+
 ## 0.2.0 — 2026-12-24
 
 ### Added
